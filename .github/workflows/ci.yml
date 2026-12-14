@@ -108,7 +108,7 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build and push (release : latest + tag versionné)
+      - name: "Build and push (release : latest + tag versionné)"
         if: github.event_name == 'release'
         uses: docker/build-push-action@v5
         with:
