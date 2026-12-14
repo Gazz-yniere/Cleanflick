@@ -208,14 +208,7 @@ def _make_progress(file_size=0, finished=False, error=None, phase='copying', **e
 def _run_file_op(job_id, src_path, dst_path, history_entry):
     from . import watcher
     file_size = os.path.getsize(src_path)
-    state.move_progress[job_id] = _make_progress(
-        file_size,
-        phase='copying',
-        percent=0,
-        copied=0,
-        speed=0,
-        eta=0,
-    )
+    state.move_progress[job_id] = _make_progress(file_size)
 
     def _run():
         try:

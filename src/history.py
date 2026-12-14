@@ -112,14 +112,6 @@ def invalidate_path_statuses(paths=None):
             _PATH_STATUS_INFLIGHT.pop(key, None)
 
 
-def load_history():
-    try:
-        return db.get_history()
-    except Exception as e:
-        logger.error(f"Error loading history from DB: {e}")
-        return []
-
-
 def load_history_page(limit, offset):
     return db.get_history(limit=limit, offset=offset)
 

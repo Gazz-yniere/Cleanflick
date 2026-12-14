@@ -27,6 +27,38 @@ def test_index_open_without_password(app_client):
     assert app_client.get('/').status_code == 200
 
 
+def test_logout_clears_session(app_client, monkeypatch):
+    monkeypatch.setenv('CLEANFLICK_PASSWORD', 'pw')
+    app_client.post('/login', data={'password': 'pw'})
+    r = app_client.get('/logout')
+    assert r.status_code == 302
+    assert '/login' in r.headers['Location']
+    # Session vidée : l'index redemande le login.
+    assert app_client.get('/').status_code == 302
+    assert app_client.post('/logout').status_code == 302
+
+
+def test_index_auth_enabled_flag(app_client, monkeypatch):
+    import src.routes.auth as auth_routes
+    captured = {}
+    real_render = auth_routes.render_template
+
+    def fake_render(template, **ctx):
+        captured.update(ctx)
+        return real_render(template, **ctx)
+
+    monkeypatch.setattr(auth_routes, 'render_template', fake_render)
+
+    monkeypatch.setenv('CLEANFLICK_PASSWORD', 'pw')
+    app_client.post('/login', data={'password': 'pw'})
+    app_client.get('/')
+    assert captured.get('auth_enabled') is True
+
+    monkeypatch.setenv('CLEANFLICK_PASSWORD', '')
+    app_client.get('/')
+    assert captured.get('auth_enabled') is False
+
+
 def test_health_endpoint(app_client):
     r = app_client.get('/health')
     assert r.status_code == 200
@@ -522,6 +554,250 @@ def test_api_library_series_detail(app_client, tmp_path, monkeypatch):
     assert files01 and files01[0]['name'].endswith('.mkv')
 
 
+def _setup_series_fixture(tmp_path, monkeypatch, seasons, meta_extra=None):
+    from src import db, state
+    from src.routes import library as lib_routes
+
+    lib_routes._SERIES_EP_MEM.clear()
+    series = tmp_path / 'out' / 'tv' / 'Serie X (2020) [tvdbid-888]'
+    s1 = series / 'Season 01'
+    s1.mkdir(parents=True)
+    (s1 / 'Serie X - S01E01 - Ep.mkv').write_bytes(b'x')
+    meta = {'id': '888', 'title': 'Serie X', 'year': '2020'}
+    meta.update(meta_extra or {})
+    db.series_meta_set('888', 'tt300', meta)
+    db.series_episodes_set('888', {'episodes': [
+        {'s': 1, 'e': 1, 'airdate': '2020-01-05'},
+        {'s': 1, 'e': 2, 'airdate': '2020-01-12'},
+    ], 'order': 'official'})
+    db.series_seasons_set('888', {'seasons': seasons})
+    calls = []
+
+    def fake_seasons(sid):
+        calls.append(sid)
+        return db.series_seasons_get(sid) or {'seasons': []}
+
+    monkeypatch.setattr(state.api_handler, 'get_series_seasons', fake_seasons)
+    return series, calls
+
+
+def test_series_detail_served_from_db_cache(app_client, tmp_path, monkeypatch):
+    """Le détail de série est persisté en BDD : le second affichage ne refait
+    aucune requête TVDB ; un détail périmé est servi tel quel pendant que le
+    thread de reconstruction le rafraîchit."""
+    import time
+
+    from src import db
+    from src.routes import library as lib_routes
+
+    series, calls = _setup_series_fixture(
+        tmp_path, monkeypatch,
+        [{'number': 1, 'id': 10, 'poster': 'http://x/s1.jpg', 'year': '2020'}])
+
+    r1 = app_client.get('/api/library/series/888')
+    assert r1.status_code == 200
+    assert len(calls) == 1
+    row = db.series_detail_get('888')
+    assert row and row['folder'].lower() == str(series).lower()
+
+    r2 = app_client.get('/api/library/series/888')
+    assert r2.get_json() == r1.get_json()
+    assert len(calls) == 1  # servi depuis la BDD, 0 requête TVDB
+
+    monkeypatch.setattr(lib_routes, '_SERIES_DETAIL_TTL', -1)
+    r3 = app_client.get('/api/library/series/888')
+    assert r3.get_json() == r1.get_json()  # ancien détail servi immédiatement
+    deadline = time.time() + 5
+    while time.time() < deadline and len(calls) < 2:
+        time.sleep(0.05)
+    assert len(calls) == 2  # reconstruction en arrière-plan
+
+
+def test_series_detail_season_jacket_falls_back_to_series_poster(app_client, tmp_path, monkeypatch):
+    """Saison sans image TVDB : la jacket de la saison retombe sur la jacket de
+    la série au lieu d'un placeholder."""
+    _setup_series_fixture(
+        tmp_path, monkeypatch,
+        [{'number': 1, 'id': 10, 'poster': '', 'year': '2020'}],
+        meta_extra={'poster': 'http://x/series.jpg'})
+    data = app_client.get('/api/library/series/888').get_json()
+    s1 = next(s for s in data['seasons'] if s['number'] == 1)
+    assert s1['poster'] == 'http://x/series.jpg'
+
+
+def test_warm_series_precalculates_in_background(app_client, tmp_path, monkeypatch):
+    """Le warm pré-calcule le détail des séries listées en arrière-plan ; le
+    détail ensuite affiché vient de la BDD sans requête TVDB."""
+    import time
+
+    from src import db
+
+    series, calls = _setup_series_fixture(
+        tmp_path, monkeypatch,
+        [{'number': 1, 'id': 10, 'poster': 'http://x/s1.jpg', 'year': '2020'}])
+
+    r = app_client.post('/api/library/warm-series', json={'ids': ['888']})
+    assert r.get_json()['queued'] == ['888']
+    deadline = time.time() + 5
+    while time.time() < deadline and not db.series_detail_get('888'):
+        time.sleep(0.05)
+    assert db.series_detail_get('888')
+    assert len(calls) == 1
+
+    data = app_client.get('/api/library/series/888').get_json()
+    assert data['seasons'][0]['poster'] == 'http://x/s1.jpg'
+    assert len(calls) == 1  # affichage servi depuis la BDD
+
+
+def test_api_library_movie_detail_from_omdb_cache(app_client):
+    """Popin film : histoire + casting lus dans le cache OMDb BDD ; id invalide
+    refusé en 400."""
+    from src import db
+
+    db.omdb_set('tt0111161', {
+        'Plot': 'Two men...', 'Actors': 'Tim Robbins, Morgan Freeman',
+        'Director': 'Frank Darabont', 'Runtime': '142 min', 'Genre': 'Crime, Drama',
+        'Year': '1994', 'imdbID': 'tt0111161', 'Response': 'True',
+    })
+    data = app_client.get('/api/library/movie/tt0111161').get_json()
+    assert data['plot'] == 'Two men...'
+    assert data['actors'] == ['Tim Robbins', 'Morgan Freeman']
+    assert data['director'] == 'Frank Darabont'
+    assert app_client.get('/api/library/movie/nope').status_code == 400
+
+
+def test_api_library_movie_fetches_omdb_on_demand(app_client, monkeypatch):
+    """Film absent du cache OMDb : fetch à la demande (une requête), puis
+    réponse construite depuis celle-ci."""
+    from src.api import omdb
+
+    monkeypatch.setattr(
+        omdb, 'fetch_omdb_single',
+        lambda imdb, **kw: {'Plot': 'Synopsis', 'Actors': 'A, B', 'imdbID': imdb})
+    data = app_client.get('/api/library/movie/tt9999999').get_json()
+    assert data['plot'] == 'Synopsis'
+    assert data['actors'] == ['A', 'B']
+
+
+def test_api_library_movie_follows_site_language(app_client, monkeypatch):
+    """La popin suit la langue du site : OMDb est appelé avec language=… et un
+    cache stocké dans une autre langue est refetché (force)."""
+    from src import db
+    from src.api import omdb
+
+    db.omdb_set('tt2277860', {
+        'Plot': 'English plot', 'Actors': 'A', '_lang': 'en', 'imdbID': 'tt2277860'})
+    seen = {}
+
+    def fake_fetch(imdb, **kw):
+        seen.update(kw)
+        seen['imdb'] = imdb
+        return {'Plot': 'Plot français', 'Actors': 'A, B', '_lang': 'fr', 'imdbID': imdb}
+
+    monkeypatch.setattr(omdb, 'fetch_omdb_single', fake_fetch)
+    data = app_client.get('/api/library/movie/tt2277860?lang=fr').get_json()
+    assert data['plot'] == 'Plot français'
+    assert seen['imdb'] == 'tt2277860'
+    assert seen['lang'] == 'fr'
+    assert seen['force'] is True  # cache en anglais → refetch forcé
+
+
+def test_api_library_movie_prefers_tvdb_translated_overview(app_client, monkeypatch):
+    """Langue ≠ anglais + tvdb fourni : l'overview TVDB traduit prime sur le
+    plot OMDb (non traduit), et le mémo processus évite un 2e appel TVDB."""
+    from src import db, state
+    from src.routes import library as lib_routes
+
+    db.omdb_set('tt1234567', {'Plot': 'English plot', 'Actors': 'A', '_lang': 'fr', 'imdbID': 'tt1234567'})
+
+    class _Res:
+        overview = 'Overview français TVDB'
+
+    class _Client:
+        calls = []
+
+        def get_movie_translation(self, tvdb_id, code):
+            _Client.calls.append((tvdb_id, code))
+            return _Res()
+
+    class _Handler:
+        client = _Client()
+
+    monkeypatch.setattr(state.api_handler, 'tvdb', _Handler())
+    lib_routes._TVDB_OVERVIEW_MEM.clear()
+    data = app_client.get('/api/library/movie/tt1234567?lang=fr&tvdb=42&type=movie').get_json()
+    assert data['plot'] == 'Overview français TVDB'
+    assert _Client.calls == [(42, 'fra')]
+    data2 = app_client.get('/api/library/movie/tt1234567?lang=fr&tvdb=42&type=movie').get_json()
+    assert data2['plot'] == 'Overview français TVDB'
+    assert len(_Client.calls) == 1  # mémo : pas de 2e requête TVDB
+
+
+def test_story_cache_hit_serves_without_any_api(app_client, monkeypatch):
+    """Description persistée en story_cache : hit BDD = zéro requête OMDb/TVDB."""
+    from src import db
+    from src.api import omdb
+
+    db.story_set('42:fr', 'Overview persistée', 'tvdb')
+    # Cache OMDb aligné sur la langue : le fetch cast ne doit pas partir non plus.
+    db.omdb_set('tt1234567', {'Plot': 'x', 'Actors': 'A', '_lang': 'fr', 'imdbID': 'tt1234567'})
+
+    def boom(*a, **kw):
+        raise AssertionError('aucune requête attendue sur un hit story_cache')
+
+    monkeypatch.setattr(omdb, 'fetch_omdb_single', boom)
+    data = app_client.get('/api/library/movie/tt1234567?lang=fr&tvdb=42&type=movie').get_json()
+    assert data['plot'] == 'Overview persistée'
+
+
+def test_story_miss_prefers_tvdb_and_persists(app_client, monkeypatch):
+    """Miss : l'overview TVDB traduit prime sur le plot OMDb de la langue
+    demandée, et le résultat est écrit en story_cache."""
+    from src import db, state
+    from src.api import omdb
+    from src.routes import library as lib_routes
+
+    db.omdb_set('tt7654321', {'Plot': 'Plot OMDb EN', 'Actors': 'A', '_lang': 'en', 'imdbID': 'tt7654321'})
+    monkeypatch.setattr(
+        omdb, 'fetch_omdb_single',
+        lambda imdb, **kw: {'Plot': 'Plot OMDb FR', 'Actors': 'A', '_lang': 'fr', 'imdbID': imdb})
+
+    class _Res:
+        overview = 'Overview TVDB FR'
+
+    class _Client:
+        def get_movie_translation(self, tvdb_id, code):
+            return _Res()
+
+    class _Handler:
+        client = _Client()
+
+    monkeypatch.setattr(state.api_handler, 'tvdb', _Handler())
+    lib_routes._TVDB_OVERVIEW_MEM.clear()
+    data = app_client.get('/api/library/movie/tt7654321?lang=fr&tvdb=42&type=movie').get_json()
+    assert data['plot'] == 'Overview TVDB FR'
+    assert db.story_get('42:fr') == 'Overview TVDB FR'
+
+
+def test_warm_series_prefetches_story_in_background(app_client, tmp_path, monkeypatch):
+    """Le warm pré-calcule aussi la description (cache OMDb seul, aucun fetch
+    live) pour la langue demandée."""
+    import time
+
+    from src import db
+
+    _setup_series_fixture(
+        tmp_path, monkeypatch,
+        [{'number': 1, 'id': 10, 'poster': 'http://x/s1.jpg', 'year': '2020'}])
+    db.omdb_set('tt300', {'Plot': 'Plot warm', 'Actors': 'A', '_lang': 'en', 'imdbID': 'tt300'})
+    r = app_client.post('/api/library/warm-series', json={'ids': ['888'], 'lang': 'en'})
+    assert r.get_json()['queued'] == ['888']
+    deadline = time.time() + 5
+    while time.time() < deadline and not db.story_get('888:en'):
+        time.sleep(0.05)
+    assert db.story_get('888:en') == 'Plot warm'
+
+
 def test_api_library_size_range_uses_persisted_cache(app_client, tmp_path):
     import time
 
@@ -745,6 +1021,44 @@ def test_search_movie_imdb_match_kept(app_client, monkeypatch, tmp_path):
     assert top['imdb_id'] == 'tt222'
     assert top['poster'] == 'http://x/p.jpg'
     assert 'not_found' not in top
+
+
+def test_search_movie_browse_returns_all_candidates(app_client, monkeypatch, tmp_path):
+    """Recherche manuelle (browse) : tous les candidats TVDB sont servis même
+    quand l'IMDb du fichier ne matche aucun ; le stub OMDb ne subsiste que si
+    TVDB ne renvoie rien du tout."""
+    from src import state
+    from src.api import omdb
+
+    monkeypatch.setattr(state.api_handler, 'search_movie',
+                        lambda title, year=None, imdb_id=None: [
+                            {'id': 1, 'title': 'Autre', 'year': 2010, 'imdb_id': 'tt111'},
+                            {'id': 2, 'title': 'The Proposal', 'year': 2009, 'imdb_id': 'tt222'}])
+    monkeypatch.setattr(omdb, 'fetch_omdb_single', lambda *a, **k: None)
+
+    f = tmp_path / 'La proposition (2009) [imdb-tt999].mkv'
+    f.write_bytes(b'x')
+    r = app_client.post('/api/search/movie', json={
+        'title': 'the proposal', 'year': 2009, 'path': str(f),
+        'force_refresh': True, 'browse': True,
+    })
+    body = r.get_json()
+    assert [x['id'] for x in body['results']] == [1, 2]
+
+    # TVDB vide : le stub OMDb du fichier reste le seul résultat sélectionnable.
+    monkeypatch.setattr(state.api_handler, 'search_movie',
+                        lambda title, year=None, imdb_id=None: [])
+    monkeypatch.setattr(omdb, 'fetch_omdb_single', lambda *a, **k: {
+        'Response': 'True', 'Title': 'La proposition', 'Year': '2009', 'imdbID': 'tt999',
+        'Genre': 'Short', 'Runtime': '15 min', 'imdbRating': 'N/A', 'Rated': 'N/A',
+        'Released': '01 Jan 2009', 'Poster': 'N/A'})
+    r = app_client.post('/api/search/movie', json={
+        'title': 'the proposal', 'year': 2009, 'path': str(f),
+        'force_refresh': True, 'browse': True,
+    })
+    body = r.get_json()
+    assert len(body['results']) == 1
+    assert body['results'][0]['not_found'] is True
 
 
 def test_search_tv_not_found_empty_when_no_omdb(app_client, monkeypatch, tmp_path):
@@ -1192,7 +1506,7 @@ def test_api_rename_subtitles_follow(app_client, tmp_path):
     assert not (dl / 'Show S01E01.srt').exists()
 
 
-def test_rename_subtitles_catchup_across_subfolders(tmp_path):
+def test_rename_subtitles_catchup_across_subfolders(app_client, tmp_path):
     """Rattrapage folder-wide : SRT à la racine du dossier série, vidéo dans
     un sous-dossier (Season 1/) — le SRT prend le nom final du vidéo."""
     from src import db

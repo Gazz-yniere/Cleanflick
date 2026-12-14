@@ -15,26 +15,74 @@ function updateBatchSelectionUI() {
     if (count) count.textContent = String(selectedEpisodePaths.size);
 }
 
+let _lastSelectedPath = null;
+
 function toggleFileRowSelection(row) {
     const path = decodeURIComponent(row.dataset.filePath);
     if (selectedEpisodePaths.has(path)) selectedEpisodePaths.delete(path);
     else selectedEpisodePaths.add(path);
+    _lastSelectedPath = path;
     const selected = selectedEpisodePaths.has(path);
     row.classList.toggle('file-row--selected', selected);
     row.setAttribute('aria-selected', String(selected));
     updateBatchSelectionUI();
 }
 
+// Sélection de groupe : même série normalisée, plage dans la vue filtrée,
+// ou tout le filtre courant — le pupitre de lot travaille sur ce set.
+function normalizeSeriesTitle(title) {
+    return String(title || '').normalize('NFD')
+        .replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+function filteredFilesList() {
+    return currentFilter ? allFiles.filter(f => f.media_type === currentFilter) : allFiles;
+}
+
+function selectSeriesFor(file) {
+    const norm = normalizeSeriesTitle(file.title);
+    if (!norm) {
+        const row = findFileRow(file.path);
+        if (row) toggleFileRowSelection(row);
+        return;
+    }
+    allFiles.forEach(f => {
+        if (normalizeSeriesTitle(f.title) === norm) selectedEpisodePaths.add(f.path);
+    });
+    _lastSelectedPath = file.path;
+    renderTable();
+}
+
+function selectRangeFrom(fromPath, toPath) {
+    const list = filteredFilesList();
+    const from = list.findIndex(f => f.path === fromPath);
+    const to = list.findIndex(f => f.path === toPath);
+    if (from === -1 || to === -1) return;
+    const [lo, hi] = from <= to ? [from, to] : [to, from];
+    for (let i = lo; i <= hi; i++) selectedEpisodePaths.add(list[i].path);
+    _lastSelectedPath = toPath;
+    renderTable();
+}
+
+function selectAllFiltered() {
+    filteredFilesList().forEach(f => selectedEpisodePaths.add(f.path));
+    renderTable();
+}
+
 function bindFileRowSelection(tbody) {
     if (tbody.dataset.selectionBound) return;
     tbody.dataset.selectionBound = 'true';
     tbody.addEventListener('click', event => {
-        const row = event.target.closest('.file-row--selectable');
+        const row = event.target.closest('.file-row');
         if (!row || !tbody.contains(row) || event.target.closest('.actions-cell, button, a, input, select, textarea')) return;
+        const file = allFiles.find(f => f.path === decodeURIComponent(row.dataset.filePath));
+        if (!file) return;
+        if (event.shiftKey) { selectRangeFrom(_lastSelectedPath, file.path); return; }
+        if (event.target.closest('.preview-title')) { selectSeriesFor(file); return; }
         toggleFileRowSelection(row);
     });
     tbody.addEventListener('keydown', event => {
-        const row = event.target.closest('.file-row--selectable');
+        const row = event.target.closest('.file-row');
         if (event.target !== row || (event.key !== 'Enter' && event.key !== ' ')) return;
         event.preventDefault();
         toggleFileRowSelection(row);
@@ -54,9 +102,7 @@ function manualSearchSelected() {
         clearSelectedEpisodes();
         return;
     }
-    const normalizeTitle = title => String(title || '').normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-    const seriesTitles = new Set(files.map(file => normalizeTitle(file.title)));
+    const seriesTitles = new Set(files.map(file => normalizeSeriesTitle(file.title)));
     if (seriesTitles.size !== 1 || !files[0].title) {
         alert(tr('err_select_same_series'));
         return;
@@ -98,12 +144,10 @@ function buildFileRow(file) {
             <div class="transfer-cell" role="gridcell">${renderTransferOverlay(file, transfer)}</div>
         </div>`;
     }
-    const selectable = isBatchSearchEligible(file);
-    const selected = selectable && selectedEpisodePaths.has(file.path);
-    return `<div ${dataPath} class="file-row${selectable ? ' file-row--selectable' : ''}${selected ? ' file-row--selected' : ''}" role="row"${selectable ? ` tabindex="0" aria-selected="${selected}"` : ''}>
-        <div class="file-name-cell" role="gridcell">${esc(file.filename)}</div>
-        <div class="preview-cell preview-cell-td" role="gridcell">${renderPreview(file)}</div>
-        <div class="actions-cell actions-cell-td" role="gridcell">${renderActions(file)}</div>
+    const selected = selectedEpisodePaths.has(file.path);
+    return `<div ${dataPath} class="file-row${selected ? ' file-row--selected' : ''}" role="row" tabindex="0" aria-selected="${selected}">
+        <div class="file-card preview-cell-td" role="gridcell">${renderPreview(file)}</div>
+        <div class="actions-cell" role="gridcell">${renderActions(file)}</div>
     </div>`;
 }
 
@@ -171,12 +215,18 @@ function renderPreview(file) {
     const poster = source.poster ? `<img src="${esc(source.poster)}" alt="">` : `<i class="mdi ${file.media_type === 'movie' ? 'mdi-film' : 'mdi-television'}"></i>`;
     const isTv = file.media_type !== 'movie';
     const chips = previewChips(source, details, isTv, file.duration);
-    const notFoundBadge = notFound
+    // Diff de renommage : ancien nom barré atténué → nouveau nom en accent,
+    // les deux entiers (retour à la ligne si besoin) pour ne pas se tromper.
+    // Noms identiques (fichier déjà conforme) : une seule ligne, sans barré.
+    const diff = notFound
         ? `<div class="search-badge search-badge--notfound" title="${esc(tr('search_not_found'))}"><i class="mdi mdi-alert-circle-outline"></i> ${esc(tr('search_not_found'))}</div>`
-        : '';
-    const secondLine = notFound
-        ? notFoundBadge
-        : `<div class="rename-preview"><i class="mdi mdi-arrow-right"></i> ${esc(newName)}</div>`;
+        : (newName === file.filename
+            ? `<div class="rename-diff rename-diff--same" title="${esc(file.filename)}"><span class="rename-current">${esc(file.filename)}</span></div>`
+            : `<div class="rename-diff" title="${esc(file.filename)} → ${esc(newName)}">
+                <span class="rename-from">${esc(file.filename)}</span>
+                <i class="mdi mdi-arrow-right"></i>
+                <span class="rename-to">${esc(newName)}</span>
+            </div>`);
     return `<div class="preview-wrap">
         <div class="preview-poster">${poster}</div>
         <div class="preview-info">
@@ -184,8 +234,9 @@ function renderPreview(file) {
                 <span class="preview-title">${esc(details.title || '')}</span>${details.year ? ` <span class="preview-year">${esc(String(details.year))}</span>` : ''}
                 ${chips ? `<span class="preview-chips">${chips}</span>` : ''}
             </div>
-            ${secondLine}
-        </div></div>`;
+            ${diff}
+        </div>
+    </div>`;
 }
 
 function previewChips(source, details, isTv, realDur) {
@@ -242,7 +293,7 @@ function applyPathChange(filePath, newPath, newName) {
     const oldRow = findFileRow(filePath);
     if (oldRow) {
         oldRow.setAttribute('data-file-path', pathKey(newPath));
-        oldRow.querySelector('.file-name-cell').textContent = newName;
+        oldRow.querySelector('.preview-cell-td').innerHTML = renderPreview(allFiles[fileIdx]);
         oldRow.querySelector('.actions-cell').innerHTML = renderActions(allFiles[fileIdx]);
     }
     updateBatchSelectionUI();
@@ -256,6 +307,6 @@ function updateFileRow(fileOrPath) {
     if (!row) return;
     const previewCell = row.querySelector('.preview-cell-td');
     if (previewCell) previewCell.innerHTML = renderPreview(file);
-    const actionsCell = row.querySelector('.actions-cell-td');
+    const actionsCell = row.querySelector('.actions-cell');
     if (actionsCell) actionsCell.innerHTML = renderActions(file);
 }

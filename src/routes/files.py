@@ -23,6 +23,13 @@ logger = logging.getLogger(__name__)
 bp = Blueprint('files', __name__)
 
 
+def _history_entry(op, from_path, from_name, to_path, to_name, **extra):
+    return {'id': str(uuid.uuid4()), 'op': op,
+            'date': time.strftime('%Y-%m-%d %H:%M:%S'),
+            'from_path': from_path, 'from_name': from_name,
+            'to_path': to_path, 'to_name': to_name, **extra}
+
+
 @bp.route('/api/rename', methods=['POST'])
 @login_required
 def api_rename():
@@ -32,21 +39,15 @@ def api_rename():
     try:
         new_path = old_path.parent / new_name
         _move_path(str(old_path), str(new_path))
-        append_history({
-            'id': str(uuid.uuid4()), 'op': 'rename',
-            'date': time.strftime('%Y-%m-%d %H:%M:%S'),
-            'from_path': str(old_path), 'from_name': old_path.name,
-            'to_path': str(new_path), 'to_name': new_name,
-        })
-        # Les sous-titres du fichier suivent le renommage (même stem).
-        for old_sub, new_sub in library.rename_subtitles_for_video(
-                str(new_path), new_name, old_name=old_path.name):
-            append_history({
-                'id': str(uuid.uuid4()), 'op': 'rename',
-                'date': time.strftime('%Y-%m-%d %H:%M:%S'),
-                'from_path': old_sub, 'from_name': os.path.basename(old_sub),
-                'to_path': new_sub, 'to_name': os.path.basename(new_sub),
-            })
+        # Les sous-titres du fichier suivent le renommage (même stem) : ils
+        # restent groupés sur l'entrée parent (extra.subs) pour que le revert
+        # du film les ramène d'un coup, au lieu d'une ligne par sous-titre.
+        subs = [{'from_path': old_sub, 'from_name': os.path.basename(old_sub),
+                 'to_path': new_sub, 'to_name': os.path.basename(new_sub)}
+                for old_sub, new_sub in library.rename_subtitles_for_video(
+                    str(new_path), new_name, old_name=old_path.name)]
+        append_history(_history_entry('rename', str(old_path), old_path.name,
+                                      str(new_path), new_name, subs=subs))
         _refresh_scan_snapshot()
         _migrate_file_cache(str(old_path), str(new_path))
         return jsonify({"success": True, "new_path": str(new_path), "new_name": new_name})
@@ -169,6 +170,39 @@ def api_move_progress(job_id):
     return jsonify(resp)
 
 
+def _resolve_current_path(entry, history):
+    """Position actuelle du fichier sur le disque, chaîne résolue.
+
+    Part de `to_path` de l'entrée et suit les transitions from_path → to_path
+    des entrées postérieures (un second rename ou move a pu déplacer le
+    fichier depuis) : tant que la destination d'une entrée suivante existe,
+    on suit sa chaîne. Boucle protégée par un jeu d'ids vus.
+    """
+    current = entry.get('to_path') or ''
+    # Pas de retour anticipé sur to_path absent : c'est justement le cas où le
+    # fichier a été déplacé depuis — la chaîne se suit quand même depuis la
+    # dernière position connue (une entrée postérieure dont from_path == current).
+    if not current:
+        return current
+    by_from = {}
+    for h in history:
+        by_from.setdefault(h.get('from_path'), []).append(h)
+    seen = {entry.get('id')}
+    for _ in range(len(history) + 1):
+        nxt = None
+        for h in by_from.get(current, []):
+            if h.get('id') in seen:
+                continue
+            if os.path.exists(h.get('to_path') or ''):
+                nxt = h
+                break
+        if not nxt:
+            break
+        seen.add(nxt.get('id'))
+        current = nxt['to_path']
+    return current
+
+
 @bp.route('/api/revert', methods=['POST'])
 @login_required
 def api_revert():
@@ -177,43 +211,70 @@ def api_revert():
     entry = load_history_entry(entry_id)
     if not entry:
         return jsonify({"success": False, "message": "Entrée introuvable"}), 404
-    if not os.path.exists(entry['to_path']):
+
+    # Chaîne résolue : le fichier a pu être renommé/déplacé depuis l'opération
+    # enregistrée ; on repart de sa position réelle, pas de to_path figé.
+    page = load_history_page(500, 0)
+    src = _resolve_current_path(entry, page)
+    if not src or not os.path.exists(src):
         return jsonify({"success": False, "message": "Fichier introuvable sur le disque"}), 400
 
-    if os.path.exists(entry['from_path']):
-        try:
-            os.remove(entry['from_path'])
-        except Exception as e:
-            return jsonify({"success": False, "message": f"Impossible de remplacer la destination: {e}"}), 400
-
-    src = entry['to_path']
     dst = entry['from_path']
+    if os.path.exists(dst):
+        # La place d'origine est occupée : on n'écrase pas aveuglément.
+        return jsonify({"success": False, "conflict": True,
+                        "message": f"La place d'origine est occupée par un autre fichier: {dst}"}), 409
+
+    try:
+        _ensure_dir(os.path.dirname(dst))
+    except Exception as e:
+        return jsonify({"success": False, "message": f"Impossible de créer le dossier d'origine: {e}"}), 400
+
     same_dir = os.path.dirname(os.path.abspath(src)) == os.path.dirname(os.path.abspath(dst))
 
-    revert_entry = {
-        'id': str(uuid.uuid4()), 'op': 'revert',
-        'date': time.strftime('%Y-%m-%d %H:%M:%S'),
-        'from_path': src, 'from_name': entry['to_name'],
-        'to_path': dst, 'to_name': entry['from_name'],
-        'revert_of': entry_id,
-    }
+    revert_entry = _history_entry('revert', src, os.path.basename(src), dst, entry['from_name'],
+                                  revert_of=entry_id,
+                                  revert_of_op=entry.get('op'),
+                                  revert_of_date=entry.get('date'))
+
+    def _restore_subs():
+        """Ramène chaque sous-titre groupé sur l'entrée parent, par sa chaîne."""
+        restored = 0
+        for sub in entry.get('subs') or []:
+            sub_current = _resolve_current_path(sub, page)
+            if not sub_current or not os.path.exists(sub_current):
+                continue
+            sub_dst = sub.get('from_path')
+            if not sub_dst or os.path.exists(sub_dst):
+                continue
+            try:
+                _ensure_dir(os.path.dirname(sub_dst))
+                _move_path(sub_current, sub_dst)
+                restored += 1
+            except Exception:
+                logger.exception('revert: sous-titre non restauré %s', sub_current)
+        return restored
 
     if same_dir:
         # Rename dans le même dossier : opération synchrone, snapshot mis à jour immédiatement
         try:
             _move_path(src, dst)
+            revert_entry['subs_restored'] = _restore_subs()
             append_history(revert_entry)
             _refresh_scan_snapshot()
             return jsonify({"success": True, "job_id": revert_entry['id'],
-                            "from_path": dst, "from_name": entry['from_name']})
+                            "from_path": dst, "from_name": entry['from_name'],
+                            "subs_restored": revert_entry['subs_restored']})
         except Exception as e:
             return jsonify({"success": False, "message": str(e)}), 400
     else:
         # Déplacement cross-dossier : opération asynchrone avec progress
+        revert_entry['subs_restored'] = _restore_subs()
         job_id = str(uuid.uuid4())
         file_size = _run_file_op(job_id, src, dst, revert_entry)
         return jsonify({"success": True, "job_id": job_id, "file_size": file_size,
-                        "from_path": dst, "from_name": entry['from_name']})
+                        "from_path": dst, "from_name": entry['from_name'],
+                        "subs_restored": revert_entry['subs_restored']})
 
 
 @bp.route('/api/history')
@@ -246,18 +307,35 @@ def api_history():
             e['can_revert'] = False
             e['revert_status'] = 'reverted'
         else:
-            to_exists   = existence.get(e.get('to_path', ''), False)
             from_exists = existence.get(e.get('from_path', ''), False)
-            if not to_exists:
+            current = _resolve_current_path(e, history)
+            # existence hors cache : la chaîne peut sortir de la page chargée.
+            current_exists = bool(current) and os.path.exists(current)
+            e['revert_current'] = current
+            if not current_exists:
                 e['can_revert'] = False
                 e['revert_status'] = 'missing'
-            elif from_exists:
-                # fichier déjà revenu à sa place (revert sans revert_of enregistré, ou doublon)
+                e['revert_reason'] = "Le fichier n'est plus sur le disque, à aucun point de la chaîne."
+            elif current == e.get('from_path'):
+                # déjà revenu à sa place (revert sans revert_of, ou doublon)
                 e['can_revert'] = False
                 e['revert_status'] = 'reverted'
+                e['revert_reason'] = "Le fichier est déjà revenu à sa position d'origine."
+            elif from_exists:
+                # la place d'origine est occupée par un autre fichier
+                e['can_revert'] = False
+                e['revert_status'] = 'conflict'
+                e['revert_reason'] = (f"La place d'origine est occupée par un autre fichier: "
+                                      f"{e.get('from_path')}")
+            elif current != e.get('to_path'):
+                # chaîne suivie : le fichier existe mais plus où l'opération le laissait
+                e['can_revert'] = True
+                e['revert_status'] = 'superseded'
+                e['revert_reason'] = f'Le fichier a été déplacé depuis: il se trouve actuellement dans {current}.'
             else:
                 e['can_revert'] = True
                 e['revert_status'] = 'available'
+                e['revert_reason'] = ''
     response = jsonify(history)
     response.headers['X-History-Has-More'] = 'true' if has_more else 'false'
     return response

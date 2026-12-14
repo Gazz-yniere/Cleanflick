@@ -1,30 +1,19 @@
 import sqlite3
 import json
 import os
+import re
 import time
+from contextlib import contextmanager
 
 # Racine du projet (le module vit dans src/ mais la BDD reste à la racine).
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB_PATH = os.path.join(BASE, 'cleanflick.db')
 
+_HISTORY_KNOWN = {'id', 'op', 'date', 'from_path', 'from_name', 'to_path', 'to_name'}
+_SQL_BATCH = 900
 
-def get_conn():
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30)
-    conn.row_factory = sqlite3.Row
-    return conn
-
-
-def init_db():
-    conn = get_conn()
-    cur = conn.cursor()
-    # Improve concurrency for multiple connections
-    try:
-        cur.execute('PRAGMA journal_mode=WAL;')
-        cur.execute('PRAGMA synchronous=NORMAL;')
-    except Exception:
-        pass
-    cur.execute('''
-    CREATE TABLE IF NOT EXISTS history (
+_SCHEMA = [
+    '''CREATE TABLE IF NOT EXISTS history (
         id TEXT PRIMARY KEY,
         op TEXT,
         date TEXT,
@@ -33,18 +22,16 @@ def init_db():
         to_path TEXT,
         to_name TEXT,
         extra TEXT
-    )''')
-    cur.execute('CREATE INDEX IF NOT EXISTS idx_history_date_id ON history(date DESC, id DESC)')
-    cur.execute('CREATE INDEX IF NOT EXISTS idx_history_op ON history(op)')
-    cur.execute('''
-    CREATE TABLE IF NOT EXISTS search_cache (
+    )''',
+    'CREATE INDEX IF NOT EXISTS idx_history_date_id ON history(date DESC, id DESC)',
+    'CREATE INDEX IF NOT EXISTS idx_history_op ON history(op)',
+    '''CREATE TABLE IF NOT EXISTS search_cache (
         key TEXT PRIMARY KEY,
         media_type TEXT,
         results_json TEXT,
         loaded_at INTEGER
-    )''')
-    cur.execute('''
-    CREATE TABLE IF NOT EXISTS file_search_cache (
+    )''',
+    '''CREATE TABLE IF NOT EXISTS file_search_cache (
         fkey TEXT PRIMARY KEY,
         file_path TEXT,
         size INTEGER,
@@ -52,105 +39,213 @@ def init_db():
         media_type TEXT,
         results_json TEXT,
         loaded_at INTEGER
-    )''')
-    cur.execute('''
-    CREATE TABLE IF NOT EXISTS details_cache (
+    )''',
+    '''CREATE TABLE IF NOT EXISTS details_cache (
         kind TEXT PRIMARY KEY,
         id TEXT,
         details_json TEXT,
         loaded_at INTEGER
-    )''')
-    cur.execute('''
-    CREATE TABLE IF NOT EXISTS omdb_cache (
+    )''',
+    '''CREATE TABLE IF NOT EXISTS omdb_cache (
         imdb_id TEXT PRIMARY KEY,
         rating TEXT,
         data_json TEXT,
         loaded_at INTEGER
-    )''')
-    try:
-        cur.execute('ALTER TABLE omdb_cache ADD COLUMN data_json TEXT')
-    except Exception:
-        pass
-    cur.execute('''
-    CREATE TABLE IF NOT EXISTS omdb_episode_cache (
+    )''',
+    # Migration douce : colonne ajoutée après coup aux bases existantes.
+    'ALTER TABLE omdb_cache ADD COLUMN data_json TEXT',
+    '''CREATE TABLE IF NOT EXISTS omdb_episode_cache (
         key TEXT PRIMARY KEY,
         rating TEXT,
         data_json TEXT,
         loaded_at INTEGER
-    )''')
-    cur.execute('''
-    CREATE TABLE IF NOT EXISTS series_episodes_cache (
+    )''',
+    '''CREATE TABLE IF NOT EXISTS series_episodes_cache (
         series_id TEXT PRIMARY KEY,
         data_json TEXT,
         loaded_at INTEGER
-    )''')
-    cur.execute('''
-    CREATE TABLE IF NOT EXISTS series_meta_cache (
+    )''',
+    '''CREATE TABLE IF NOT EXISTS series_meta_cache (
         tvdb_id TEXT PRIMARY KEY,
         imdb_id TEXT,
         data_json TEXT,
         loaded_at INTEGER
-    )''')
-    cur.execute('''
-    CREATE TABLE IF NOT EXISTS series_seasons_cache (
+    )''',
+    '''CREATE TABLE IF NOT EXISTS series_seasons_cache (
         series_id TEXT PRIMARY KEY,
         data_json TEXT,
         loaded_at INTEGER
-    )''')
-    cur.execute('''
-    CREATE TABLE IF NOT EXISTS usage_counters (
+    )''',
+    '''CREATE TABLE IF NOT EXISTS series_detail_cache (
+        tvdb_id TEXT PRIMARY KEY,
+        folder TEXT,
+        data_json TEXT,
+        loaded_at INTEGER
+    )''',
+    '''CREATE TABLE IF NOT EXISTS story_cache (
+        key TEXT PRIMARY KEY,
+        plot TEXT,
+        source TEXT,
+        loaded_at INTEGER
+    )''',
+    '''CREATE TABLE IF NOT EXISTS usage_counters (
         service TEXT PRIMARY KEY,
         total INTEGER,
         day TEXT,
         day_count INTEGER
-    )''')
-    cur.execute('''
-    CREATE TABLE IF NOT EXISTS media_duration_cache (
+    )''',
+    '''CREATE TABLE IF NOT EXISTS media_duration_cache (
         path TEXT PRIMARY KEY,
         size INTEGER,
         mtime INTEGER,
         minutes INTEGER,
         loaded_at INTEGER
-    )''')
-    cur.execute('''
-    CREATE TABLE IF NOT EXISTS folder_size_cache (
+    )''',
+    '''CREATE TABLE IF NOT EXISTS media_probe_cache (
+        path TEXT PRIMARY KEY,
+        size INTEGER,
+        mtime INTEGER,
+        probe TEXT,
+        loaded_at INTEGER
+    )''',
+    '''CREATE TABLE IF NOT EXISTS folder_size_cache (
         path TEXT PRIMARY KEY,
         mtime INTEGER,
         size INTEGER,
         loaded_at INTEGER
-    )''')
-    cur.execute('''
-    CREATE TABLE IF NOT EXISTS library_file_size_cache (
+    )''',
+    '''CREATE TABLE IF NOT EXISTS library_file_size_cache (
         path TEXT PRIMARY KEY,
         parent TEXT NOT NULL,
         size INTEGER NOT NULL,
         mtime INTEGER NOT NULL,
         is_video INTEGER NOT NULL DEFAULT 0,
         scan_id INTEGER NOT NULL DEFAULT 0
-    )''')
-    cur.execute('CREATE INDEX IF NOT EXISTS idx_library_file_size_parent ON library_file_size_cache(parent)')
-    cur.execute('CREATE INDEX IF NOT EXISTS idx_library_file_size_size ON library_file_size_cache(size)')
-    cur.execute('''
-    CREATE TABLE IF NOT EXISTS app_meta (
+    )''',
+    'CREATE INDEX IF NOT EXISTS idx_library_file_size_parent ON library_file_size_cache(parent)',
+    'CREATE INDEX IF NOT EXISTS idx_library_file_size_size ON library_file_size_cache(size)',
+    '''CREATE TABLE IF NOT EXISTS app_meta (
         key TEXT PRIMARY KEY,
         value TEXT
-    )''')
-    conn.commit()
-    conn.close()
+    )''',
+]
+
+
+def get_conn():
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+@contextmanager
+def _conn():
+    """Connexion SQLite fermée systématiquement, quel que soit le chemin."""
+    conn = get_conn()
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def init_db():
+    with _conn() as conn:
+        cur = conn.cursor()
+        # Improve concurrency for multiple connections
+        try:
+            cur.execute('PRAGMA journal_mode=WAL;')
+            cur.execute('PRAGMA synchronous=NORMAL;')
+        except Exception:
+            pass
+        for sql in _SCHEMA:
+            try:
+                cur.execute(sql)
+            except Exception:
+                # Seule l'ALTER TABLE de migration peut échouer sur base neuve.
+                if not sql.startswith('ALTER TABLE'):
+                    raise
+        conn.commit()
+
+
+def _expired(row, max_age_seconds):
+    """True si loaded_at de la ligne dépasse max_age_seconds (None = jamais)."""
+    return (max_age_seconds is not None
+            and int(time.time()) - int(row['loaded_at'] or 0) > max_age_seconds)
+
+
+def _search_cache_get(table, key_col, key, max_age_seconds):
+    """Lecture d'un cache de recherche ({media_type, results}) par clé."""
+    with _conn() as conn:
+        cur = conn.cursor()
+        cur.execute(f'SELECT media_type, results_json, loaded_at FROM {table} WHERE {key_col} = ?', (key,))
+        r = cur.fetchone()
+    if not r or _expired(r, max_age_seconds):
+        return None
+    try:
+        return {'media_type': r['media_type'], 'results': json.loads(r['results_json'] or '[]')}
+    except Exception:
+        return None
+
+
+def _series_cache_get(table, series_id, max_age):
+    with _conn() as conn:
+        cur = conn.cursor()
+        cur.execute(f'SELECT data_json, loaded_at FROM {table} WHERE series_id = ?', (series_id.lower(),))
+        r = cur.fetchone()
+    if not r:
+        return None
+    if max_age is not None and r['loaded_at'] and (time.time() - r['loaded_at']) > max_age:
+        return None
+    try:
+        return json.loads(r['data_json'] or '{}')
+    except Exception:
+        return None
+
+
+def _series_cache_set(table, series_id, data):
+    with _conn() as conn:
+        cur = conn.cursor()
+        cur.execute(f'INSERT OR REPLACE INTO {table} (series_id, data_json, loaded_at) VALUES (?, ?, ?)', (
+            series_id.lower(), json.dumps(data, ensure_ascii=False), int(time.time())
+        ))
+        conn.commit()
+
+
+def _select_in_batches(conn, query, items, row_fn):
+    """SELECT … IN ({ph}) par lots de 900 ; row_fn(row) -> (clé, valeur)."""
+    out = {}
+    items = list(dict.fromkeys(items or []))
+    for offset in range(0, len(items), _SQL_BATCH):
+        batch = items[offset:offset + _SQL_BATCH]
+        cur = conn.cursor()
+        cur.execute(query.replace('{ph}', ','.join('?' for _ in batch)), batch)
+        for row in cur.fetchall():
+            key, value = row_fn(row)
+            out[key] = value
+    return out
+
+
+def _json_table(cur, query, key_col):
+    """Table clé → JSON parsé ; les lignes corrompues sont ignorées."""
+    cur.execute(query)
+    out = {}
+    for r in cur.fetchall():
+        try:
+            out[r[key_col]] = json.loads(r['data_json'] or '{}')
+        except Exception:
+            continue
+    return out
 
 
 def add_history(entry: dict):
-    conn = get_conn()
-    cur = conn.cursor()
-    known = {'id', 'op', 'date', 'from_path', 'from_name', 'to_path', 'to_name'}
-    extra = {k: v for k, v in entry.items() if k not in known}
-    cur.execute('''INSERT OR REPLACE INTO history (id, op, date, from_path, from_name, to_path, to_name, extra)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)''', (
-        entry.get('id'), entry.get('op'), entry.get('date'), entry.get('from_path'), entry.get('from_name'),
-        entry.get('to_path'), entry.get('to_name'), json.dumps(extra, ensure_ascii=False)
-    ))
-    conn.commit()
-    conn.close()
+    with _conn() as conn:
+        cur = conn.cursor()
+        extra = {k: v for k, v in entry.items() if k not in _HISTORY_KNOWN}
+        cur.execute('''INSERT OR REPLACE INTO history (id, op, date, from_path, from_name, to_path, to_name, extra)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)''', (
+            entry.get('id'), entry.get('op'), entry.get('date'), entry.get('from_path'), entry.get('from_name'),
+            entry.get('to_path'), entry.get('to_name'), json.dumps(extra, ensure_ascii=False)
+        ))
+        conn.commit()
 
 
 def add_history_batch(entries):
@@ -158,20 +253,16 @@ def add_history_batch(entries):
     unique) — bien plus rapide qu'un commit par entrée sur un partage réseau."""
     if not entries:
         return
-    conn = get_conn()
-    cur = conn.cursor()
-    known = {'id', 'op', 'date', 'from_path', 'from_name', 'to_path', 'to_name'}
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         for entry in entries:
-            extra = {k: v for k, v in entry.items() if k not in known}
+            extra = {k: v for k, v in entry.items() if k not in _HISTORY_KNOWN}
             cur.execute('''INSERT OR REPLACE INTO history (id, op, date, from_path, from_name, to_path, to_name, extra)
                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)''', (
                 entry.get('id'), entry.get('op'), entry.get('date'), entry.get('from_path'),
                 entry.get('from_name'), entry.get('to_path'), entry.get('to_name'),
                 json.dumps(extra, ensure_ascii=False)))
         conn.commit()
-    finally:
-        conn.close()
 
 
 def _history_row_to_item(row):
@@ -189,8 +280,7 @@ def _history_row_to_item(row):
 
 
 def get_history(limit=None, offset=0):
-    conn = get_conn()
-    try:
+    with _conn() as conn:
         cur = conn.cursor()
         query = 'SELECT * FROM history ORDER BY date DESC, id DESC'
         if limit is not None:
@@ -202,17 +292,14 @@ def get_history(limit=None, offset=0):
         else:
             cur.execute(query)
         rows = cur.fetchall()
-    finally:
-        conn.close()
     return [_history_row_to_item(row) for row in rows]
 
 
 def get_history_entry(entry_id):
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute('SELECT * FROM history WHERE id = ?', (entry_id,))
-    row = cur.fetchone()
-    conn.close()
+    with _conn() as conn:
+        cur = conn.cursor()
+        cur.execute('SELECT * FROM history WHERE id = ?', (entry_id,))
+        row = cur.fetchone()
     return _history_row_to_item(row) if row else None
 
 
@@ -221,9 +308,8 @@ def get_reverted_history_ids(entry_ids=None):
         entry_ids = list(dict.fromkeys(str(entry_id) for entry_id in entry_ids if entry_id))
         if not entry_ids:
             return set()
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         if entry_ids is None:
             cur.execute("SELECT extra FROM history WHERE op = 'revert'")
         else:
@@ -240,8 +326,6 @@ def get_reverted_history_ids(entry_ids=None):
                     raise
                 cur.execute("SELECT extra FROM history WHERE op = 'revert'")
         rows = cur.fetchall()
-    finally:
-        conn.close()
     reverted_ids = set()
     for row in rows:
         try:
@@ -254,69 +338,40 @@ def get_reverted_history_ids(entry_ids=None):
 
 
 def clear_history():
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute('DELETE FROM history')
-    conn.commit()
-    conn.close()
+    with _conn() as conn:
+        conn.execute('DELETE FROM history')
+        conn.commit()
 
 
 def cache_get(key: str, max_age_seconds: int = None):
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute('SELECT media_type, results_json, loaded_at FROM search_cache WHERE key = ?', (key,))
-    r = cur.fetchone()
-    conn.close()
-    if not r:
-        return None
-    if max_age_seconds is not None and int(time.time()) - int(r['loaded_at'] or 0) > max_age_seconds:
-        return None
-    try:
-        return {'media_type': r['media_type'], 'results': json.loads(r['results_json'] or '[]')}
-    except Exception:
-        return None
+    return _search_cache_get('search_cache', 'key', key, max_age_seconds)
 
 
 def cache_set(key: str, media_type: str, results: list):
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute('INSERT OR REPLACE INTO search_cache (key, media_type, results_json, loaded_at) VALUES (?, ?, ?, ?)', (
-        key, media_type, json.dumps(results, ensure_ascii=False), int(time.time())
-    ))
-    conn.commit()
-    conn.close()
+    with _conn() as conn:
+        cur = conn.cursor()
+        cur.execute('INSERT OR REPLACE INTO search_cache (key, media_type, results_json, loaded_at) VALUES (?, ?, ?, ?)', (
+            key, media_type, json.dumps(results, ensure_ascii=False), int(time.time())
+        ))
+        conn.commit()
 
 
 def file_cache_get(fkey: str, max_age_seconds: int = None):
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute('SELECT media_type, results_json, loaded_at FROM file_search_cache WHERE fkey = ?', (fkey,))
-    r = cur.fetchone()
-    conn.close()
-    if not r:
-        return None
-    if max_age_seconds is not None and int(time.time()) - int(r['loaded_at'] or 0) > max_age_seconds:
-        return None
-    try:
-        return {'media_type': r['media_type'], 'results': json.loads(r['results_json'] or '[]')}
-    except Exception:
-        return None
+    return _search_cache_get('file_search_cache', 'fkey', fkey, max_age_seconds)
 
 
 def file_cache_set(fkey: str, file_path: str, size: int, mtime: int, media_type: str, results: list):
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute('INSERT OR REPLACE INTO file_search_cache (fkey, file_path, size, mtime, media_type, results_json, loaded_at) VALUES (?, ?, ?, ?, ?, ?, ?)', (
-        fkey, file_path, int(size), int(mtime), media_type, json.dumps(results, ensure_ascii=False), int(time.time())
-    ))
-    conn.commit()
-    conn.close()
+    with _conn() as conn:
+        cur = conn.cursor()
+        cur.execute('INSERT OR REPLACE INTO file_search_cache (fkey, file_path, size, mtime, media_type, results_json, loaded_at) VALUES (?, ?, ?, ?, ?, ?, ?)', (
+            fkey, file_path, int(size), int(mtime), media_type, json.dumps(results, ensure_ascii=False), int(time.time())
+        ))
+        conn.commit()
 
 
 def file_cache_migrate(old_fkey: str, new_fkey: str, new_file_path: str, size: int, mtime: int, old_name: str = None):
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         cur.execute('SELECT file_path, results_json, media_type FROM file_search_cache WHERE fkey = ?', (old_fkey,))
         r = cur.fetchone()
         if not r:
@@ -324,166 +379,113 @@ def file_cache_migrate(old_fkey: str, new_fkey: str, new_file_path: str, size: i
         # N'émigre que si le nom du fichier n'a pas changé (sinon le résultat ne correspond plus)
         if old_name and os.path.basename(r['file_path']) != old_name:
             return False
-        results_json = r['results_json']
-        media_type = r['media_type']
         cur.execute('INSERT OR REPLACE INTO file_search_cache (fkey, file_path, size, mtime, media_type, results_json, loaded_at) VALUES (?, ?, ?, ?, ?, ?, ?)', (
-            new_fkey, new_file_path, int(size), int(mtime), media_type, results_json, int(time.time())
+            new_fkey, new_file_path, int(size), int(mtime), r['media_type'], r['results_json'], int(time.time())
         ))
         cur.execute('DELETE FROM file_search_cache WHERE fkey = ? AND fkey != ?', (old_fkey, new_fkey))
         conn.commit()
         return True
-    finally:
-        conn.close()
 
 
 def details_get(kind: str, id: str, max_age_seconds: int = None):
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         cur.execute('SELECT details_json, loaded_at FROM details_cache WHERE kind = ?', (f"{kind}:{id}",))
         r = cur.fetchone()
-        if not r:
-            return None
-        if max_age_seconds is not None and int(time.time()) - int(r['loaded_at'] or 0) > max_age_seconds:
-            return None
-        try:
-            return json.loads(r['details_json'] or '{}')
-        except Exception:
-            return None
-    finally:
-        conn.close()
+    if not r or _expired(r, max_age_seconds):
+        return None
+    try:
+        return json.loads(r['details_json'] or '{}')
+    except Exception:
+        return None
 
 
 def details_set(kind: str, id: str, details: dict):
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
-        key = f"{kind}:{id}"
+    with _conn() as conn:
+        cur = conn.cursor()
         cur.execute('INSERT OR REPLACE INTO details_cache (kind, id, details_json, loaded_at) VALUES (?, ?, ?, ?)', (
-            key, id, json.dumps(details, ensure_ascii=False), int(time.time())
+            f"{kind}:{id}", id, json.dumps(details, ensure_ascii=False), int(time.time())
         ))
         conn.commit()
-    finally:
-        conn.close()
 
 
 def omdb_get(imdb_id: str):
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         cur.execute('SELECT rating, data_json FROM omdb_cache WHERE imdb_id = ?', (imdb_id.lower(),))
         r = cur.fetchone()
-        if not r:
-            return None
-        try:
-            return json.loads(r['data_json'] or '{}') or {'imdbRating': r['rating']}
-        except Exception:
-            return {'imdbRating': r['rating']}
-    finally:
-        conn.close()
+    if not r:
+        return None
+    try:
+        return json.loads(r['data_json'] or '{}') or {'imdbRating': r['rating']}
+    except Exception:
+        return {'imdbRating': r['rating']}
 
 
 def omdb_set(imdb_id: str, data: dict):
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         cur.execute('INSERT OR REPLACE INTO omdb_cache (imdb_id, rating, data_json, loaded_at) VALUES (?, ?, ?, ?)', (
             imdb_id.lower(), data.get('imdbRating', '') or '', json.dumps(data, ensure_ascii=False), int(time.time())
         ))
         conn.commit()
-    finally:
-        conn.close()
 
 
 def omdb_all():
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
-        cur.execute('SELECT imdb_id, data_json FROM omdb_cache')
-        out = {}
-        for r in cur.fetchall():
-            try:
-                out[r['imdb_id']] = json.loads(r['data_json'] or '{}')
-            except Exception:
-                continue
-        return out
-    finally:
-        conn.close()
+    with _conn() as conn:
+        return _json_table(conn.cursor(), 'SELECT imdb_id, data_json FROM omdb_cache', 'imdb_id')
 
 
 def folder_size_get(path: str, mtime: int):
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         cur.execute('SELECT size FROM folder_size_cache WHERE path = ? AND mtime = ?', (path, mtime))
         r = cur.fetchone()
-        if not r:
-            return None
-        return {'size': r['size']}
-    finally:
-        conn.close()
+    if not r:
+        return None
+    return {'size': r['size']}
 
 
 def folder_size_set(path: str, size, mtime):
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         cur.execute('INSERT OR REPLACE INTO folder_size_cache (path, mtime, size, loaded_at) VALUES (?, ?, ?, ?)', (
             path, mtime, size, int(time.time())
         ))
         conn.commit()
-    finally:
-        conn.close()
 
 
 def omdb_episode_get(key: str):
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         cur.execute('SELECT data_json FROM omdb_episode_cache WHERE key = ?', (key.lower(),))
         r = cur.fetchone()
-        if not r:
-            return None
-        try:
-            return json.loads(r['data_json'] or '{}')
-        except Exception:
-            return {}
-    finally:
-        conn.close()
+    if not r:
+        return None
+    try:
+        return json.loads(r['data_json'] or '{}')
+    except Exception:
+        return {}
 
 
 def library_file_sizes_get(paths):
     """Return cached sizes for a set of media paths in bounded SQL batches."""
-    out = {}
-    paths = list(dict.fromkeys(paths or []))
-    if not paths:
-        return out
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
-        for offset in range(0, len(paths), 900):
-            batch = paths[offset:offset + 900]
-            placeholders = ','.join('?' for _ in batch)
-            cur.execute(
-                f'SELECT path, size, mtime, is_video FROM library_file_size_cache WHERE path IN ({placeholders})',
-                batch,
-            )
-            out.update({
-                row['path']: {'size': row['size'], 'mtime': row['mtime'], 'is_video': bool(row['is_video'])}
-                for row in cur.fetchall()
-            })
-        return out
-    finally:
-        conn.close()
+    with _conn() as conn:
+        return _select_in_batches(
+            conn,
+            'SELECT path, size, mtime, is_video FROM library_file_size_cache WHERE path IN ({ph})',
+            paths,
+            lambda row: (row['path'], {'size': row['size'], 'mtime': row['mtime'],
+                                       'is_video': bool(row['is_video'])}),
+        )
 
 
 def library_file_sizes_set(entries, scan_id=0):
     """Persist file sizes in one transaction; scan_id marks a full index pass."""
     if not entries:
         return
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         cur.executemany('''
             INSERT INTO library_file_size_cache (path, parent, size, mtime, is_video, scan_id)
             VALUES (?, ?, ?, ?, ?, ?)
@@ -501,83 +503,58 @@ def library_file_sizes_set(entries, scan_id=0):
             for entry in entries
         ])
         conn.commit()
-    finally:
-        conn.close()
 
 
 def library_file_sizes_range():
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         cur.execute('SELECT MIN(size), MAX(size), COUNT(*) FROM library_file_size_cache WHERE is_video = 1 AND size > 0')
         row = cur.fetchone()
-        return {'min': row[0], 'max': row[1], 'count': row[2]}
-    finally:
-        conn.close()
+    return {'min': row[0], 'max': row[1], 'count': row[2]}
 
 
 def library_file_size_sum_direct(parent):
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         cur.execute('SELECT SUM(size), COUNT(*) FROM library_file_size_cache WHERE parent = ?', (parent,))
         row = cur.fetchone()
-        return {'size': row[0] or 0, 'count': row[1]} if row[1] else None
-    finally:
-        conn.close()
+    return {'size': row[0] or 0, 'count': row[1]} if row[1] else None
 
 
 def library_file_size_sums_direct(parents):
-    parents = list(dict.fromkeys(os.path.abspath(path) for path in (parents or []) if path))
-    out = {}
-    if not parents:
-        return out
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
-        for offset in range(0, len(parents), 900):
-            batch = parents[offset:offset + 900]
-            placeholders = ','.join('?' for _ in batch)
-            cur.execute(
-                'SELECT parent, SUM(size) AS total_size FROM library_file_size_cache '
-                f'WHERE parent IN ({placeholders}) GROUP BY parent',
-                batch,
-            )
-            out.update({row['parent']: row['total_size'] or 0 for row in cur.fetchall()})
-        return out
-    finally:
-        conn.close()
+    parents = [os.path.abspath(path) for path in (parents or []) if path]
+    with _conn() as conn:
+        return _select_in_batches(
+            conn,
+            'SELECT parent, SUM(size) AS total_size FROM library_file_size_cache '
+            'WHERE parent IN ({ph}) GROUP BY parent',
+            parents,
+            lambda row: (row['parent'], row['total_size'] or 0),
+        )
 
 
 def library_file_sizes_delete_unseen(root, scan_id):
     prefix = os.path.abspath(root).rstrip(os.sep) + os.sep
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         cur.execute(
             'DELETE FROM library_file_size_cache WHERE substr(path, 1, ?) = ? AND scan_id != ?',
             (len(prefix), prefix, int(scan_id)),
         )
         conn.commit()
         return cur.rowcount
-    finally:
-        conn.close()
 
 
 def library_file_sizes_delete_under(path):
     prefix = os.path.abspath(path).rstrip(os.sep)
     if not prefix:
         return
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
-        cur.execute(
+    with _conn() as conn:
+        conn.execute(
             'DELETE FROM library_file_size_cache WHERE path = ? OR substr(path, 1, ?) = ?',
             (prefix, len(prefix + os.sep), prefix + os.sep),
         )
         conn.commit()
-    finally:
-        conn.close()
 
 
 def library_file_size_migrate(old_path, new_path, size, mtime):
@@ -586,9 +563,8 @@ def library_file_size_migrate(old_path, new_path, size, mtime):
     is_video = os.path.splitext(new_path)[1].lower() in {
         '.mkv', '.mp4', '.avi', '.mov', '.wmv', '.m4v', '.ts', '.flv', '.webm',
     }
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         cur.execute('DELETE FROM library_file_size_cache WHERE path = ?', (old_path,))
         cur.execute('DELETE FROM media_duration_cache WHERE path = ?', (new_path,))
         cur.execute('''
@@ -598,22 +574,19 @@ def library_file_size_migrate(old_path, new_path, size, mtime):
         cur.execute('UPDATE media_duration_cache SET path = ?, size = ?, mtime = ? WHERE path = ?',
                     (new_path, int(size), int(mtime), old_path))
         conn.commit()
-    finally:
-        conn.close()
 
 
 def library_file_sizes_move_under(old_path, new_path):
     old_path = os.path.abspath(old_path).rstrip(os.sep)
     new_path = os.path.abspath(new_path).rstrip(os.sep)
     old_prefix, new_prefix = old_path + os.sep, new_path + os.sep
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         cur.execute(
             'DELETE FROM library_file_size_cache WHERE path = ? OR substr(path, 1, ?) = ?',
             (new_path, len(new_prefix), new_prefix),
         )
-        for table in ('media_duration_cache', 'folder_size_cache'):
+        for table in ('media_duration_cache', 'media_probe_cache', 'folder_size_cache'):
             cur.execute(
                 f'DELETE FROM {table} WHERE path = ? OR substr(path, 1, ?) = ?',
                 (new_path, len(new_prefix), new_prefix),
@@ -621,6 +594,7 @@ def library_file_sizes_move_under(old_path, new_path):
         for table, column in (
             ('library_file_size_cache', 'path'),
             ('media_duration_cache', 'path'),
+            ('media_probe_cache', 'path'),
             ('folder_size_cache', 'path'),
         ):
             cur.execute(
@@ -634,179 +608,155 @@ def library_file_sizes_move_under(old_path, new_path):
             (new_path, len(old_path) + 1, old_path, len(old_prefix), old_prefix),
         )
         conn.commit()
-    finally:
-        conn.close()
 
 
 def media_durs_get_many(paths):
-    out = {}
-    paths = list(dict.fromkeys(paths or []))
-    if not paths:
-        return out
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
-        for offset in range(0, len(paths), 900):
-            batch = paths[offset:offset + 900]
-            placeholders = ','.join('?' for _ in batch)
-            cur.execute(
-                f'SELECT path, size, mtime, minutes FROM media_duration_cache WHERE path IN ({placeholders})',
-                batch,
-            )
-            out.update({
-                row['path']: {'size': row['size'], 'mtime': row['mtime'], 'minutes': row['minutes']}
-                for row in cur.fetchall()
-            })
-        return out
-    finally:
-        conn.close()
+    with _conn() as conn:
+        return _select_in_batches(
+            conn,
+            'SELECT path, size, mtime, minutes FROM media_duration_cache WHERE path IN ({ph})',
+            paths,
+            lambda row: (row['path'], {'size': row['size'], 'mtime': row['mtime'],
+                                       'minutes': row['minutes']}),
+        )
 
 
 def media_dur_get(path: str):
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         cur.execute('SELECT size, mtime, minutes FROM media_duration_cache WHERE path = ?', (path,))
         r = cur.fetchone()
-        if not r:
-            return None
-        return {'size': r['size'], 'mtime': r['mtime'], 'minutes': r['minutes']}
-    finally:
-        conn.close()
+    if not r:
+        return None
+    return {'size': r['size'], 'mtime': r['mtime'], 'minutes': r['minutes']}
 
 
 def media_dur_set(path: str, minutes, size, mtime):
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         cur.execute('INSERT OR REPLACE INTO media_duration_cache (path, size, mtime, minutes, loaded_at) VALUES (?, ?, ?, ?, ?)', (
             path, size, mtime, minutes, int(time.time())
         ))
         conn.commit()
-    finally:
-        conn.close()
+
+
+def media_probe_get(path: str):
+    with _conn() as conn:
+        cur = conn.cursor()
+        cur.execute('SELECT size, mtime, probe FROM media_probe_cache WHERE path = ?', (path,))
+        r = cur.fetchone()
+    if not r:
+        return None
+    return {'size': r['size'], 'mtime': r['mtime'], 'probe': r['probe']}
+
+
+def media_probe_set(path: str, probe_json, size, mtime):
+    with _conn() as conn:
+        cur = conn.cursor()
+        cur.execute('INSERT OR REPLACE INTO media_probe_cache (path, size, mtime, probe, loaded_at) VALUES (?, ?, ?, ?, ?)', (
+            path, size, mtime, probe_json, int(time.time())
+        ))
+        conn.commit()
 
 
 def omdb_episode_set(key: str, data: dict):
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         cur.execute('INSERT OR REPLACE INTO omdb_episode_cache (key, rating, data_json, loaded_at) VALUES (?, ?, ?, ?)', (
             key.lower(), data.get('imdbRating', '') or '', json.dumps(data, ensure_ascii=False), int(time.time())
         ))
         conn.commit()
-    finally:
-        conn.close()
 
 
 def omdb_episode_all():
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
-        cur.execute('SELECT key, data_json FROM omdb_episode_cache')
-        out = {}
-        for r in cur.fetchall():
-            try:
-                out[r['key']] = json.loads(r['data_json'] or '{}')
-            except Exception:
-                continue
-        return out
-    finally:
-        conn.close()
+    with _conn() as conn:
+        return _json_table(conn.cursor(), 'SELECT key, data_json FROM omdb_episode_cache', 'key')
 
 
 def series_episodes_get(series_id: str, max_age: int = None):
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
-        cur.execute('SELECT data_json, loaded_at FROM series_episodes_cache WHERE series_id = ?', (series_id.lower(),))
-        r = cur.fetchone()
-        if not r:
-            return None
-        if max_age is not None and r['loaded_at'] and (time.time() - r['loaded_at']) > max_age:
-            return None
-        try:
-            return json.loads(r['data_json'] or '{}')
-        except Exception:
-            return None
-    finally:
-        conn.close()
+    return _series_cache_get('series_episodes_cache', series_id, max_age)
 
 
 def series_episodes_set(series_id: str, data: dict):
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
-        cur.execute('INSERT OR REPLACE INTO series_episodes_cache (series_id, data_json, loaded_at) VALUES (?, ?, ?)', (
-            series_id.lower(), json.dumps(data, ensure_ascii=False), int(time.time())
-        ))
-        conn.commit()
-    finally:
-        conn.close()
+    _series_cache_set('series_episodes_cache', series_id, data)
 
 
 def series_seasons_get(series_id: str, max_age: int = None):
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
-        cur.execute('SELECT data_json, loaded_at FROM series_seasons_cache WHERE series_id = ?', (series_id.lower(),))
-        r = cur.fetchone()
-        if not r:
-            return None
-        if max_age is not None and r['loaded_at'] and (time.time() - r['loaded_at']) > max_age:
-            return None
-        try:
-            return json.loads(r['data_json'] or '{}')
-        except Exception:
-            return None
-    finally:
-        conn.close()
+    return _series_cache_get('series_seasons_cache', series_id, max_age)
 
 
 def series_seasons_set(series_id: str, data: dict):
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
-        cur.execute('INSERT OR REPLACE INTO series_seasons_cache (series_id, data_json, loaded_at) VALUES (?, ?, ?)', (
-            series_id.lower(), json.dumps(data, ensure_ascii=False), int(time.time())
-        ))
-        conn.commit()
-    finally:
-        conn.close()
+    _series_cache_set('series_seasons_cache', series_id, data)
 
 
 def series_meta_get(tvdb_id: str):
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         cur.execute('SELECT imdb_id, data_json, loaded_at FROM series_meta_cache WHERE tvdb_id = ?', (str(tvdb_id).lower(),))
         r = cur.fetchone()
-        if not r:
-            return None
-        try:
-            return {'imdb_id': r['imdb_id'] or '', 'data': json.loads(r['data_json'] or '{}'), 'loaded_at': r['loaded_at'] or 0}
-        except Exception:
-            return {'imdb_id': r['imdb_id'] or '', 'data': {}, 'loaded_at': r['loaded_at'] or 0}
-    finally:
-        conn.close()
+    if not r:
+        return None
+    try:
+        data = json.loads(r['data_json'] or '{}')
+    except Exception:
+        data = {}
+    return {'imdb_id': r['imdb_id'] or '', 'data': data, 'loaded_at': r['loaded_at'] or 0}
 
 
 def series_meta_set(tvdb_id: str, imdb_id: str, data: dict):
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         cur.execute('INSERT OR REPLACE INTO series_meta_cache (tvdb_id, imdb_id, data_json, loaded_at) VALUES (?, ?, ?, ?)', (
             str(tvdb_id).lower(), (imdb_id or '').strip().lower(), json.dumps(data or {}, ensure_ascii=False), int(time.time())
         ))
         conn.commit()
-    finally:
-        conn.close()
+
+
+def series_detail_get(tvdb_id: str):
+    """Détail de série pré-calculé (saisons + jackets + épisodes + média)."""
+    with _conn() as conn:
+        cur = conn.cursor()
+        cur.execute('SELECT folder, data_json, loaded_at FROM series_detail_cache WHERE tvdb_id = ?', (str(tvdb_id),))
+        r = cur.fetchone()
+    if not r:
+        return None
+    try:
+        data = json.loads(r['data_json'] or '{}')
+    except Exception:
+        data = {}
+    return {'folder': r['folder'] or '', 'data': data, 'loaded_at': r['loaded_at'] or 0}
+
+
+def series_detail_set(tvdb_id: str, folder: str, data: dict):
+    with _conn() as conn:
+        cur = conn.cursor()
+        cur.execute('INSERT OR REPLACE INTO series_detail_cache (tvdb_id, folder, data_json, loaded_at) VALUES (?, ?, ?, ?)', (
+            str(tvdb_id), folder or '', json.dumps(data or {}, ensure_ascii=False), int(time.time())
+        ))
+        conn.commit()
+
+
+def story_get(key: str):
+    """Description persistée (clé « tvdb|imdb : langue ») ; None si absente."""
+    with _conn() as conn:
+        cur = conn.cursor()
+        cur.execute('SELECT plot FROM story_cache WHERE key = ?', (key,))
+        r = cur.fetchone()
+    return r['plot'] if r else None
+
+
+def story_set(key: str, plot: str, source: str):
+    with _conn() as conn:
+        cur = conn.cursor()
+        cur.execute('INSERT OR REPLACE INTO story_cache (key, plot, source, loaded_at) VALUES (?, ?, ?, ?)', (
+            key, plot or '', source or '', int(time.time())
+        ))
+        conn.commit()
 
 
 def series_meta_all():
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         cur.execute('SELECT tvdb_id, imdb_id, data_json FROM series_meta_cache')
         out = {}
         for r in cur.fetchall():
@@ -814,16 +764,13 @@ def series_meta_all():
                 out[r['tvdb_id']] = {'imdb_id': r['imdb_id'] or '', 'data': json.loads(r['data_json'] or '{}')}
             except Exception:
                 continue
-        return out
-    finally:
-        conn.close()
+    return out
 
 
 def library_metadata_snapshot():
     """Load the metadata maps used by library rendering from one DB snapshot."""
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         cur.execute('SELECT file_path, media_type, results_json, loaded_at FROM file_search_cache')
         basename_map = {}
         for row in cur.fetchall():
@@ -860,13 +807,7 @@ def library_metadata_snapshot():
                 continue
         series_imdb = {key: value['imdb_id'] for key, value in series_meta.items()}
 
-        cur.execute('SELECT key, data_json FROM omdb_episode_cache')
-        episode_omdb = {}
-        for row in cur.fetchall():
-            try:
-                episode_omdb[row['key']] = json.loads(row['data_json'] or '{}')
-            except (TypeError, ValueError):
-                continue
+        episode_omdb = _json_table(cur, 'SELECT key, data_json FROM omdb_episode_cache', 'key')
 
         return {
             'basename_map': basename_map,
@@ -875,8 +816,6 @@ def library_metadata_snapshot():
             'series_imdb': series_imdb,
             'episode_omdb': episode_omdb,
         }
-    finally:
-        conn.close()
 
 
 def refresh_due(table: str, refresh_days: int, now: float = None) -> list:
@@ -893,15 +832,13 @@ def refresh_due(table: str, refresh_days: int, now: float = None) -> list:
            'details_cache': 'kind', 'series_episodes_cache': 'series_id',
            'omdb_cache': 'imdb_id', 'omdb_episode_cache': 'key',
            'series_meta_cache': 'tvdb_id'}[table]
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
-        cur.execute(f'SELECT {col}, loaded_at FROM {table} WHERE loaded_at IS NOT NULL AND loaded_at <= ?', (cutoff,))
-        return [r[0] for r in cur.fetchall()]
-    except Exception:
-        return []
-    finally:
-        conn.close()
+    with _conn() as conn:
+        cur = conn.cursor()
+        try:
+            cur.execute(f'SELECT {col}, loaded_at FROM {table} WHERE loaded_at IS NOT NULL AND loaded_at <= ?', (cutoff,))
+            return [r[0] for r in cur.fetchall()]
+        except Exception:
+            return []
 
 
 _usage_listener = None
@@ -914,10 +851,9 @@ def usage_set_listener(fn):
 
 
 def usage_bump(service: str):
-    conn = get_conn()
-    cur = conn.cursor()
     today = time.strftime('%Y-%m-%d')
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         cur.execute('SELECT total, day, day_count FROM usage_counters WHERE service = ?', (service,))
         r = cur.fetchone()
         if not r:
@@ -928,8 +864,6 @@ def usage_bump(service: str):
         else:
             cur.execute('UPDATE usage_counters SET total = total + 1, day = ?, day_count = 1 WHERE service = ?', (today, service))
         conn.commit()
-    finally:
-        conn.close()
     if _usage_listener:
         try:
             _usage_listener(service)
@@ -938,16 +872,13 @@ def usage_bump(service: str):
 
 
 def usage_get():
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
+    with _conn() as conn:
+        cur = conn.cursor()
         cur.execute('SELECT service, total, day, day_count FROM usage_counters')
         out = {}
         for r in cur.fetchall():
             out[r['service']] = {'total': r['total'], 'day': r['day'], 'day_count': r['day_count']}
-        return out
-    finally:
-        conn.close()
+    return out
 
 
 def purge_stale_cache(roots=None) -> dict:
@@ -958,15 +889,12 @@ def purge_stale_cache(roots=None) -> dict:
     - media_duration_cache / folder_size_cache : chemin supprimé
     `roots` : list of library root paths to scan for tvdb ids.
     Renvoie {'table': nb_supprimés, ...} + {'scanned_series_dirs': n}."""
-    import re as _re
     out = {}
-    conn = get_conn()
-    try:
+    with _conn() as conn:
         cur = conn.cursor()
         # ── file_search_cache : chemins morts ──
         cur.execute('SELECT fkey, file_path FROM file_search_cache')
-        rows = cur.fetchall()
-        dead_fkeys = [r['fkey'] for r in rows if not r['file_path'] or not os.path.exists(r['file_path'])]
+        dead_fkeys = [r['fkey'] for r in cur.fetchall() if not r['file_path'] or not os.path.exists(r['file_path'])]
         if dead_fkeys:
             cur.executemany('DELETE FROM file_search_cache WHERE fkey = ?', [(k,) for k in dead_fkeys])
         out['file_search_cache'] = len(dead_fkeys)
@@ -979,53 +907,46 @@ def purge_stale_cache(roots=None) -> dict:
             for dirpath, dirnames, _filenames in os.walk(root):
                 scanned_dirs += 1
                 for d in dirnames:
-                    m = _re.search(r'\[tvdbid-(\d+)\]', d, _re.I)
+                    m = re.search(r'\[tvdbid-(\d+)\]', d, re.I)
                     if m:
                         live_ids.add(m.group(1).lower())
-        for table in ('series_meta_cache', 'series_episodes_cache'):
-            col = 'tvdb_id' if table == 'series_meta_cache' else 'series_id'
+        for table, col in (('series_meta_cache', 'tvdb_id'), ('series_episodes_cache', 'series_id')):
             cur.execute(f'SELECT {col} FROM {table}')
             stale = [r[0] for r in cur.fetchall() if str(r[0]).strip().lower() not in live_ids]
             if stale:
                 cur.executemany(f'DELETE FROM {table} WHERE {col} = ?', [(k,) for k in stale])
             out[table] = len(stale)
         # ── durées + tailles de dossiers : chemins morts ──
-        for table, col in (('media_duration_cache', 'path'), ('folder_size_cache', 'path')):
-            cur.execute(f'SELECT {col} FROM {table}')
+        for table in ('media_duration_cache', 'media_probe_cache', 'folder_size_cache'):
+            cur.execute(f'SELECT path FROM {table}')
             stale = [r[0] for r in cur.fetchall() if not r[0] or not os.path.exists(r[0])]
             if stale:
-                cur.executemany(f'DELETE FROM {table} WHERE {col} = ?', [(k,) for k in stale])
+                cur.executemany(f'DELETE FROM {table} WHERE path = ?', [(k,) for k in stale])
             out[table] = len(stale)
         out['scanned_series_dirs'] = scanned_dirs
         conn.commit()
-    finally:
-        conn.close()
     return out
 
 
 def meta_get(key: str, default=None):
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
-        cur.execute('SELECT value FROM app_meta WHERE key = ?', (key,))
-        r = cur.fetchone()
-        return r['value'] if r else default
-    except Exception:
-        return default
-    finally:
-        conn.close()
+    with _conn() as conn:
+        cur = conn.cursor()
+        try:
+            cur.execute('SELECT value FROM app_meta WHERE key = ?', (key,))
+            r = cur.fetchone()
+            return r['value'] if r else default
+        except Exception:
+            return default
 
 
 def meta_set(key: str, value):
-    conn = get_conn()
-    cur = conn.cursor()
-    try:
-        cur.execute('INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)', (key, str(value)))
-        conn.commit()
-    except Exception:
-        pass
-    finally:
-        conn.close()
+    with _conn() as conn:
+        cur = conn.cursor()
+        try:
+            cur.execute('INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)', (key, str(value)))
+            conn.commit()
+        except Exception:
+            pass
 
 
 # Initialize DB on import

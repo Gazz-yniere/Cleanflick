@@ -21,6 +21,15 @@ _OMDB_QUOTA_KEY = 'omdb_quota_paused_until'  # clé persistée en base (survit a
 _OMDB_RETRY_KEY = 'omdb_quota_retry_pending'
 
 
+def _omdb_key():
+    return (state.config.get('omdb_api_key') or '').strip()
+
+
+def _quota_error(err):
+    """True si le message d'erreur OMDb signale un quota atteint."""
+    return 'limit' in err or 'quota' in err or 'request rate' in err
+
+
 def _omdb_quota_paused_until():
     """Timestamp d'expiration du verrou quota OMDb (0 si aucun verrou)."""
     try:
@@ -67,16 +76,23 @@ def _omdb_mark_quota_reached():
     logger.warning("OMDb: quota journalier atteint — requêtes suspendues pendant 24 h")
 
 
-def fetch_omdb_single(imdb_id, title=None, year=None, is_series=False, force=False):
-    """Récupère et met en cache l'OMDb d'un seul imdb_id (repli on-demand)."""
-    key = (state.config.get('omdb_api_key') or '').strip()
+def fetch_omdb_single(imdb_id, title=None, year=None, is_series=False, force=False, lang=None):
+    """Récupère et met en cache l'OMDb d'un seul imdb_id (repli on-demand).
+    `lang` (code court du site, ex. « fr ») est transmis au paramètre OMDb
+    `language` pour que plot/casting reviennent dans cette langue quand OMDb
+    les traduit ; la langue stockée est tracée dans `_lang` pour refetcher au
+    changement de langue du site."""
+    key = _omdb_key()
     if not key or not imdb_id:
         return None
     if _omdb_quota_locked():
         return None
     imdb = imdb_id.strip().lower()
+    lang = (lang or 'en').strip().lower()[:2] or 'en'
     if not force and db.omdb_get(imdb) is not None:
-        return db.omdb_get(imdb)
+        cached = db.omdb_get(imdb)
+        if (cached or {}).get('_lang', 'en') == lang:
+            return cached
     now = time.time()
     if imdb in _OMDB_NEG_CACHE:
         if now < _OMDB_NEG_CACHE[imdb]:
@@ -87,6 +103,8 @@ def fetch_omdb_single(imdb_id, title=None, year=None, is_series=False, force=Fal
             params = {'t': title, 'y': year, 'type': 'series', 'apikey': key}
         else:
             params = {'i': imdb, 'apikey': key}
+        if lang and lang != 'en':
+            params['language'] = lang
         logger.info(f"[OMDb API] → {imdb} ({title or '-'})")
         resp = requests.get('https://www.omdbapi.com/', params=params, timeout=6)
         data = resp.json()
@@ -94,7 +112,7 @@ def fetch_omdb_single(imdb_id, title=None, year=None, is_series=False, force=Fal
         if data.get('Response') != 'True':
             err = str(data.get('Error', '')).lower()
             logger.info(f"[OMDb API] ← {imdb} ({title or '-'}): {data.get('Error', 'erreur')}")
-            if 'limit' in err or 'quota' in err or 'request rate' in err:
+            if _quota_error(err):
                 _omdb_mark_quota_reached()
             else:
                 db.omdb_set(imdb, data)
@@ -106,6 +124,7 @@ def fetch_omdb_single(imdb_id, title=None, year=None, is_series=False, force=Fal
             logger.warning(f"[OMDb API] ← {imdb} ({title or '-'}): réponse pour {data.get('imdbID')} (titre) — ignorée")
             return None
         oimdb = (data.get('imdbID') or '').lower()
+        data['_lang'] = lang
         db.omdb_set(oimdb or imdb, data)
         if oimdb and oimdb != imdb:
             db.omdb_set(imdb, data)
@@ -119,8 +138,7 @@ def fetch_omdb_single(imdb_id, title=None, year=None, is_series=False, force=Fal
 
 
 def fetch_omdb_ratings(results):
-    key = (state.config.get('omdb_api_key') or '').strip()
-    if not key:
+    if not _omdb_key():
         return
     for res in results or []:
         imdb = (res.get('imdb_id') or '').strip().lower()
@@ -169,7 +187,7 @@ def attach_episode_omdb(results, season, episode):
 
 def fetch_omdb_episode(series_imdb, title, year, season, episode, force=False):
     """Récupère la note OMDb d'un épisode (titre + année + saison + épisode) et la met en cache."""
-    key = (state.config.get('omdb_api_key') or '').strip()
+    key = _omdb_key()
     if not key or not title or not season or not episode:
         return
     if _omdb_quota_locked():
@@ -193,7 +211,7 @@ def fetch_omdb_episode(series_imdb, title, year, season, episode, force=False):
         else:
             err = str(data.get('Error', '')).lower()
             logger.info(f"[OMDb API] ← épisode {title} S{int(season):02d}E{int(episode):02d}: {data.get('Error', 'erreur')}")
-            if 'limit' in err or 'quota' in err or 'request rate' in err:
+            if _quota_error(err):
                 _omdb_mark_quota_reached()
             else:
                 db.omdb_episode_set(cache_key, data)

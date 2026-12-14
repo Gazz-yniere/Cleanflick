@@ -44,16 +44,44 @@ def _pws():
     return _PWS
 
 
+def _run_net(cmd, timeout, text=False, errors='replace'):
+    """Commande réseau sans fenêtre console (Windows) ; sortie texte ou bytes."""
+    import subprocess
+    kwargs = {'capture_output': True, 'timeout': timeout,
+              'creationflags': getattr(subprocess, 'CREATE_NO_WINDOW', 0)}
+    if text:
+        kwargs.update(text=True, errors=errors)
+    return subprocess.run(cmd, **kwargs)
+
+
+def _cp850(raw):
+    """Décode la sortie de `net` (codepage console Windows)."""
+    return (raw or b'').decode('cp850', errors='replace')
+
+
+def _pdcache_get(dk):
+    """Valeur mémoïsée si fraîche, sinon None."""
+    r0 = _PDCACHE.get(dk)
+    if r0 and time.time() - r0[0] < _COMPUTER_SHARES_TTL:
+        return r0[1]
+    return None
+
+
+def _pdcache_set(dk, out):
+    _PDCACHE[dk] = (time.time(), out)
+    if len(_PDCACHE) > 500:
+        _PDCACHE.clear()
+        _PDCACHE[dk] = (time.time(), out)
+
+
 def network_roots():
     """Connexions réseau Windows (`net use`) : lettres mappées et partages UNC rappelés."""
     import platform
+    import string
     if platform.system() != 'Windows':
         return []
     try:
-        import subprocess
-        import string
-        out = subprocess.run(['net', 'use'], capture_output=True, text=True, errors='ignore',
-                             timeout=10, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)).stdout
+        out = _run_net(['net', 'use'], 10, text=True, errors='ignore').stdout
         roots, seen = [], set()
         letters = {c + ':' for c in string.ascii_uppercase}
         for line in out.splitlines():
@@ -138,10 +166,8 @@ def _smb_server_shares(server, timeout=10):
         except Exception:
             return None
     try:
-        import subprocess
-        out = subprocess.run(['smbclient', '-L', '//' + server, '-N',
-                              '--queryuser=guest,'], capture_output=True,
-                             timeout=timeout, text=True, errors='replace').stdout
+        out = _run_net(['smbclient', '-L', '//' + server, '-N',
+                        '--queryuser=guest,'], timeout, text=True).stdout
         lines = out.splitlines()
         hdr = -1
         for i, line in enumerate(lines):
@@ -170,18 +196,16 @@ def _smb_domain_shares(domain):
     """Postes d'un domaine via l'annuaire SMB (« \\domaine\\IPC$ »).
     Mémoïsé 10 min. Retourne ([postes], err) ; err = None si lecture OK."""
     dom = domain.lower()
-    r0 = _PDCACHE.get('dom:' + dom)
-    if r0 and time.time() - r0[0] < _COMPUTER_SHARES_TTL:
-        return r0[1]
+    dk = 'dom:' + dom
+    cached = _pdcache_get(dk)
+    if cached is not None:
+        return cached
     res = _smb_server_shares(domain)
     if res is None:
         out = ([], 'Domaine SMB inaccessible (port 445/139 ouvert ?)')
     else:
         out = (sorted(res, key=str.lower), None)
-    _PDCACHE['dom:' + dom] = (time.time(), out)
-    if len(_PDCACHE) > 500:
-        _PDCACHE.clear()
-        _PDCACHE['dom:' + dom] = (time.time(), out)
+    _pdcache_set(dk, out)
     return out
 
 
@@ -200,12 +224,8 @@ def _current_smb_domain():
             pass
         if not d:
             try:
-                import subprocess
-                r = subprocess.run(['net', 'config', 'workstation'],
-                                   capture_output=True, timeout=5,
-                                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-                out = r.stdout.decode('cp850', errors='replace')
-                for line in out.splitlines():
+                r = _run_net(['net', 'config', 'workstation'], 5)
+                for line in _cp850(r.stdout).splitlines():
                     line = line.strip().lstrip('\x00').strip()
                     if line.lower().startswith(('domain', 'domaine')):
                         d = line.split('=', 1)[-1].strip()
@@ -253,9 +273,9 @@ def _ldap_domain(domain):
     seulement : un DC n'est pas accessible sans credentiaux sur un autre
     domaine). Mémoïsé 10 min. Retourne ([pcs], [domains]) ou ([], None)."""
     dk = 'dom:' + domain.lower()
-    r0 = _PDCACHE.get(dk)
-    if r0 and time.time() - r0[0] < _COMPUTER_SHARES_TTL:
-        return r0[1]
+    cached = _pdcache_get(dk)
+    if cached is not None:
+        return cached
     if not _ldap_available():
         return ([], [domain])
     import ldap3
@@ -286,10 +306,7 @@ def _ldap_domain(domain):
             out = (pcs, doms)
         except Exception:
             out = ([], None)
-    _PDCACHE[dk] = (time.time(), out)
-    if len(_PDCACHE) > 500:
-        _PDCACHE.clear()
-        _PDCACHE[dk] = (time.time(), out)
+    _pdcache_set(dk, out)
     return out
 
 
@@ -303,10 +320,7 @@ def net_scan_work():
     pcs, domains, errs = set(), [], []
     # 1. Groupe de travail (net view) — même source que l'explorateur Windows.
     try:
-        import subprocess
-        r = subprocess.run(['net', 'view'], capture_output=True, timeout=10,
-                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-        out = (r.stdout or b'').decode('cp850', errors='replace')
+        out = _cp850(_run_net(['net', 'view'], 10).stdout)
         for line in out.splitlines():
             raw = line.strip()
             if not raw.startswith('\\'):
@@ -361,14 +375,10 @@ def computer_shares(host):
     if cached and time.time() - cached[0] < _COMPUTER_SHARES_TTL:
         return cached[1]
     try:
-        import subprocess
         import re as _re
-        raw = subprocess.run(['net', 'view', '\\\\' + host.replace('\\', '')],
-                              capture_output=True, timeout=12,
-                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        raw = _run_net(['net', 'view', '\\\\' + host.replace('\\', '')], 12)
         # La sortie de `net` est codée dans la codepage console (ici cp850).
-        stdout = raw.stdout.decode('cp850', errors='replace') \
-            if raw.stdout else ''
+        stdout = _cp850(raw.stdout) if raw.stdout else ''
         names = set()
         if raw.returncode == 0:
             # « <partage>  <type> » : le nom est la colonne de gauche, arrêtée

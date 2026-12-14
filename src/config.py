@@ -7,6 +7,9 @@ from . import naming
 
 APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+# Source unique de vérité pour la version affichée (sidebar, releases).
+APP_VERSION = "1.1.0"
+
 CONFIG_FILE = "config.json"
 
 DEFAULT_CONFIG = {

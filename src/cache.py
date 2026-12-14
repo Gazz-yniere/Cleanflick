@@ -122,14 +122,13 @@ def enqueue_media_roots(roots, include_cached=False):
         return
 
     def _walk():
+        from .library import VIDEO_EXT
         paths = []
         for root in roots:
             try:
                 for folder, _dirs, files in os.walk(root):
                     paths.extend(os.path.join(folder, name) for name in files
-                                 if os.path.splitext(name)[1].lower() in {
-                                     '.mkv', '.mp4', '.avi', '.mov', '.wmv', '.m4v', '.ts', '.flv', '.webm'
-                                 })
+                                 if os.path.splitext(name)[1].lower() in VIDEO_EXT)
             except OSError:
                 continue
         enqueue_media_files(paths, include_cached=include_cached)
@@ -299,17 +298,19 @@ def _refresh_days():
         return 0
 
 
-def _refresh_search_key(key):
+def _fetch_search_cache_row(table, key_col, key, cols):
+    conn = db.get_conn()
     try:
-        if key not in db.refresh_due('search_cache', _refresh_days()):
-            return
-        conn = db.get_conn()
         cur = conn.cursor()
-        cur.execute('SELECT media_type, results_json FROM search_cache WHERE key = ?', (key,))
-        r = cur.fetchone()
+        cur.execute(f'SELECT {cols} FROM {table} WHERE {key_col} = ?', (key,))
+        return cur.fetchone()
+    finally:
         conn.close()
-    except Exception:
-        return
+
+
+def _refresh_search_row(r, store):
+    """Re-cherche un titre périmé (TVDB puis OMDb) et réécrit le cache via
+    store(results, row). Ne lève jamais : les échecs sont journalisés."""
     if not r:
         return
     try:
@@ -335,20 +336,27 @@ def _refresh_search_key(key):
     omdb.fetch_omdb_ratings(res[:3])
     omdb.attach_omdb(res)
     try:
-        db.cache_set(key, r['media_type'], res)
+        store(res, r)
     except Exception:
         pass
+
+
+def _refresh_search_key(key):
+    try:
+        if key not in db.refresh_due('search_cache', _refresh_days()):
+            return
+        r = _fetch_search_cache_row('search_cache', 'key', key, 'media_type, results_json')
+    except Exception:
+        return
+    _refresh_search_row(r, lambda res, row: db.cache_set(key, row['media_type'], res))
 
 
 def _refresh_file_cache(fkey):
     try:
         if fkey not in db.refresh_due('file_search_cache', _refresh_days()):
             return
-        conn = db.get_conn()
-        cur = conn.cursor()
-        cur.execute('SELECT file_path, media_type, results_json FROM file_search_cache WHERE fkey = ?', (fkey,))
-        r = cur.fetchone()
-        conn.close()
+        r = _fetch_search_cache_row('file_search_cache', 'fkey', fkey,
+                                    'file_path, media_type, results_json')
     except Exception:
         return
     if not r:
@@ -356,32 +364,11 @@ def _refresh_file_cache(fkey):
     fp = file_fingerprint(r['file_path'])
     if not fp or fp['fkey'] != fkey:
         return
-    try:
-        results = json.loads(r['results_json'] or '[]')
-    except Exception:
-        return
-    if not results:
-        return
-    first = results[0]
-    title = first.get('title', '')
-    if not title:
-        return
-    try:
-        if r['media_type'] == 'tv':
-            res = state.api_handler.search_tv(title)
-        else:
-            res = state.api_handler.search_movie(title, first.get('year'))
-    except Exception as e:
-        logger.warning(f"Cache refresh file search failed for {title!r}: {e}")
-        return
-    if not res:
-        return
-    omdb.fetch_omdb_ratings(res[:3])
-    omdb.attach_omdb(res)
-    try:
-        db.file_cache_set(fkey, fp['abspath'], fp['size'], fp['mtime'], r['media_type'], res)
-    except Exception:
-        pass
+    _refresh_search_row(
+        r,
+        lambda res, row: db.file_cache_set(fkey, fp['abspath'], fp['size'], fp['mtime'],
+                                           row['media_type'], res),
+    )
 
 
 def _refresh_details(kind, cid):
@@ -462,26 +449,28 @@ def start_cache_refresh_worker():
         _refresh_running = True
 
     def _cache_refresh_worker():
+        def _refresh_details_cid(cid):
+            kind, _, cid2 = cid.partition(':')
+            if cid2:
+                _refresh_details(kind, cid2)
+
+        refreshers = (
+            ('search_cache', _refresh_search_key),
+            ('file_search_cache', _refresh_file_cache),
+            ('details_cache', _refresh_details_cid),
+            ('series_episodes_cache', _refresh_series_episodes),
+            ('omdb_cache', _refresh_omdb),
+            ('omdb_episode_cache', _refresh_omdb_episode),
+            ('series_meta_cache', _refresh_series_meta),
+        )
+
         while True:
             days = _refresh_days()
             if days > 0:
                 try:
-                    for key in db.refresh_due('search_cache', days)[:25]:
-                        _refresh_search_key(key)
-                    for fkey in db.refresh_due('file_search_cache', days)[:25]:
-                        _refresh_file_cache(fkey)
-                    for cid in db.refresh_due('details_cache', days)[:25]:
-                        kind, _, cid2 = cid.partition(':')
-                        if cid2:
-                            _refresh_details(kind, cid2)
-                    for sid in db.refresh_due('series_episodes_cache', days)[:25]:
-                        _refresh_series_episodes(sid)
-                    for imdb in db.refresh_due('omdb_cache', days)[:25]:
-                        _refresh_omdb(imdb)
-                    for key in db.refresh_due('omdb_episode_cache', days)[:25]:
-                        _refresh_omdb_episode(key)
-                    for tvdb_id in db.refresh_due('series_meta_cache', days)[:25]:
-                        _refresh_series_meta(tvdb_id)
+                    for table, refresh in refreshers:
+                        for key in db.refresh_due(table, days)[:25]:
+                            refresh(key)
                 except Exception as e:
                     logger.warning(f"Cache refresh worker error: {e}")
             _schedule_omdb_quota_retry()

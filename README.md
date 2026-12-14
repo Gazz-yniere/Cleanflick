@@ -46,12 +46,13 @@
 - **External IDs** in filenames (IMDb, TVDB, TMDB)
 - **Recursive folder scanning** with live refresh, reacting to changes in real time
 - **Smart caching** — cached info is kept forever by default (no repeated API calls); an optional auto-refresh can re-query the API in the background, manual search always queries fresh to find alternatives
+- **Media probe** — container tracks (resolution, codecs, audio/subtitle languages) parsed per file and cached, with filename tags as fallback
 - **SQLite persistence** — history and all caches survive restarts in a single `cleanflick.db`
 - **Rename history** with revert support (persistent across restarts)
 - **Manual search** with full TVDB results selection (confirmed choices are remembered)
-- **Rename All / Move All** batch processing
+- **Row selection and batch operations** — click a row to select it, Shift+click for a range, click the title for the whole series, select-all scoped to the current filter; batch **Rename All / Move All** with live progress and failure summary
 - **Real-time move progress** with speed, ETA, a `verifying` phase, and file-gone verification
-- **Library tab** — tree **and grid** views (toggle), instant F5 via a local tree cache, missing **and upcoming** episode badges, expandable series card (poster + seasons with TVDB posters + episodes with state), per-file manual search, folder rename/delete, full series-folder rename from manual search (episode order selection, subtitles follow the video), TVDB web link, poster hover preview, filter sidebar (search, genre, age, size, rating, date, missing) and episode "present/total" counters; series folders whose name does not match `series_folder_format` are flagged with a ⚠ rename badge (tree and grid)
+- **Library tab** — poster **grid** of every movie and series (single view): rating, episode "present/total" counters (red = missing, yellow = upcoming), series detail popup (seasons with TVDB posters + episodes with state), filter sidebar (search, genre facets, age/size/rating/date sliders, missing / no-meta / duplicates flags, validity), sorting, Films/Séries tabs, per-file and per-series manual search, full series-folder rename from manual search (episode order selection, subtitles follow the video), TVDB web link; series folders whose name does not match `series_folder_format` are flagged with a ⚠ rename badge
 - **Folder picker** for media paths
 - **Password protection** (optional)
 - **6 languages** interface (FR, EN, ES, DE, IT, PT) with language switch
@@ -70,17 +71,17 @@ CleanFlick turns messy download folders into a clean, organized media library. T
 - CleanFlick **recursively scans** your `input_path` and lists every movie / TV episode file.
 - For each file it queries **TVDB** (and **OMDb** for episode ratings) and proposes a cleaned filename using your `movie_format` / `tv_format`; TV files move into a series folder named by `series_folder_format`.
 - Results are **cached permanently by default** so repeated scans are instant. The **scan/auto-scan** path uses the cache first and only queries the API when there is no cached info; the **manual search** (`🔍`) always forces a fresh API call so you can pick an alternative title even when a proposal is already cached. Once you confirm a manual selection, it is remembered per-file.
+- Each row shows the **original name and the proposed name side by side** (strikethrough → accent, fully wrapped) plus the metadata found, so a wrong proposal is visible at a glance.
+- **Click to select** a row, Shift+click a range, click the title for the whole series; the toolbar then offers batch **Rename** / **Move** with a live counter and a failure summary.
 - Each row offers **Rename** and **Move** (plus a transfer overlay with a live progress bar, speed, ETA and a final *verifying* phase that confirms the file really moved before removing the row).
 
 ### 2. Library
 
-- Browses the **output** folders (`movie_output_path`, `tv_output_path`) as a **tree** or a **grid** (toggle in the sidebar). The explored tree is cached locally so **F5 is near-instant**; entries are re-validated in the background.
-- **Grid view**: one card per movie/series with poster, rating and episode counters (red = missing, yellow = upcoming). Clicking a series card **expands it in place** into three columns — poster + info, **seasons with TVDB posters**, and the **episodes** of the selected season (number, rating, title, runtime, air date, size; red/yellow/green state per episode). Season 1 opens by default; one series is expanded at a time.
-- Highlights **missing episodes** (red) and **upcoming episodes** (yellow, not yet aired) with badges, and shows a **present/total episode counter** on series folders.
-- **Filter sidebar**: genre facets, age/size/rating/date ranges (dual sliders) and a "Missing" filter, plus sorting.
-- Lets you **rename a folder** or **delete a folder** (with confirmation).
-- A manual search on a series folder triggers a **full series-folder rename** (files + folder, synchronous, per the configured TV format) while TVDB/OMDb enrichment continues in the background. If the series offers several TVDB episode orders (official / alternate / Netflix), you are asked to pick one; **subtitles** (`.srt`, `.ass`, ...) are renamed alongside their video.
-- Each series folder has an **open-in-TVDB** link (canonical TVDB slug).
+- Browses the **output** folders (`movie_output_path`, `tv_output_path`) as a single **poster grid** of every movie and series, loaded in one flat payload and cached locally so **F5 is near-instant**.
+- One card per movie/series with poster, rating and episode counters (red = missing, yellow = upcoming). Clicking a series card opens its **detail popup**: poster + info, **seasons with TVDB posters**, and the **episodes** of the selected season (number, rating, title, runtime, air date, size; red/yellow/green state per episode). Season 1 opens by default.
+- **Filter sidebar**: search, genre facets, age/size/rating/date ranges (dual sliders), "Missing" / "No meta" / "Duplicates" flags, validity filter, sorting and Films/Séries tabs — all applied client-side against the flat list, instantly.
+- A manual search on a series folder triggers a **full series-folder rename** (files + folder, per the configured TV format) while TVDB/OMDb enrichment continues in the background. If the series offers several TVDB episode orders (official / alternate / Netflix), you are asked to pick one; **subtitles** (`.srt`, `.ass`, ...) are renamed alongside their video.
+- Each series card has an **open-in-TVDB** link (canonical TVDB slug).
 
 ### 3. History
 
@@ -141,7 +142,7 @@ pip install -r requirements-dev.txt
 python -m pytest tests -q
 ```
 
-The suite covers the scanner (title/year/episode parsing), the pure-Python duration parser (MP4/MKV/AVI), the SQLite layer (`db.py`), the TVDB API handlers (mocked, no network), the Flask routes (isolated app instance with a temp database), the library episode detection (including multi-episode files) and the filename generation module.
+The suite covers the scanner (title/year/episode parsing), the pure-Python duration parser (MP4/MKV/AVI), the media probe (tracks, versioned cache), the SQLite layer (`db.py`), the TVDB API handlers (mocked, no network) and the TVDB search (IMDb-id merge + dedup), the Flask routes (isolated app instance with a temp database), the library episode detection (including multi-episode files) and the filename generation module.
 
 Linting uses [ruff](https://docs.astral.sh/ruff/):
 
@@ -261,88 +262,6 @@ Copy `config.example.json` to `config.json` and fill in your settings:
 ```
 {n} ({y}) [tvdbid-{tvdbid}]                      → Breaking Bad (2008) [tvdbid-81189]/
 {n:fr} ({y}) [tvdbid-{tvdbid}]                   → Les Feux de l'amour (1973) [tvdbid-326]/  (folder in French title)
-```
-
----
-
-## Project Structure
-
-```
-CleanFlick/
-├── app.py                    # Lanceur : crée l'app Flask et démarre le serveur
-├── src/                      # Code applicatif (métier + routes)
-│   ├── state.py              # État partagé (config, scanner, api_handler, progress)
-│   ├── config.py             # Chargement / sauvegarde de la config
-│   ├── auth.py               # Authentification (mot de passe)
-│   ├── history.py            # Historique des opérations (persisté en base)
-│   ├── utils.py              # Déplacement de fichiers, progression, helpers
-│   ├── naming.py             # Génération des noms (port du JS generateFilename)
-│   ├── db.py                 # SQLite (history + caches)
-│   ├── scanner.py            # Scan des fichiers médias (MediaScanner)
-│   ├── mediaduration.py      # Lecture de durée (MP4/MKV/AVI, Python pur)
-│   ├── duration.py           # Cache durée + worker FIFO (scan rapide)
-│   ├── network.py            # Découverte réseau (SMB, LDAP, postes LAN)
-│   ├── library.py            # Bibliothèque (tailles, épisodes, présence)
-│   ├── cache.py              # Caches de recherche + worker de rafraîchissement
-│   ├── logging_setup.py      # Logging coloré (ANSI/Windows, NO_COLOR)
-│   ├── watcher.py            # Surveillance du dossier d'entrée + SSE
-│   ├── api/
-│   │   ├── tvdb.py           # Client TVDB (recherche, détails, épisodes)
-│   │   ├── handler.py        # Façade API (délégation TVDB)
-│   │   └── omdb.py           # Service OMDb (notes, quota, résolution TVDB→IMDb)
-│   └── routes/               # Blueprints Flask (1 fichier par domaine)
-│       ├── __init__.py       # create_app() : assemblage + workers de fond
-│       ├── auth.py           # /login, /
-│       ├── browse.py         # /api/browse, /api/browse-net
-│       ├── scan.py           # /api/scan, /api/scan/events
-│       ├── search.py         # /api/search/*, /api/movie/*, /api/tv/*
-│       ├── library.py        # /api/library*, /api/lib-durations
-│       ├── files.py          # /api/move*, /api/rename, /api/revert, /api/history*
-│       ├── config.py         # /api/config, /api/test-keys
-│       └── usage.py          # /api/usage
-├── scripts/
-│   └── check_js.py           # Vérifie l'équilibrage des accolades de app.js
-├── .github/workflows/
-│   ├── ci.yml                # CI : lint (ruff) + tests (pytest) + coverage
-│   └── docker.yml            # Build Docker (push sur release, build sur PR)
-├── config.example.json       # Configuration template
-├── requirements.txt          # Python dependencies
-├── requirements-dev.txt      # Test dependencies (pytest, ruff)
-├── ruff.toml                 # Config lint (ruff)
-├── tests/                    # Unit tests (pytest)
-│   ├── conftest.py           # Fixtures: isolated DB + Flask app
-│   ├── test_scanner.py
-│   ├── test_mediaduration.py
-│   ├── test_db.py
-│   ├── test_api_handler.py
-│   ├── test_app.py
-│   ├── test_library.py       # Références d'épisodes (multi-épisodes inclus)
-│   └── test_naming.py        # Génération de noms (port JS)
-├── Dockerfile                # Docker build
-├── docker-compose.yml        # Docker Compose config
-├── templates/
-│   ├── index.html            # Main page
-│   └── login.html            # Login page
-├── static/
-│   ├── css/                  # Styles par partie
-│   │   ├── base.css          # Variables, layout, header, nav, boutons, modal
-│   │   ├── files.css         # Grille fichiers, aperçus, actions, transfert
-│   │   ├── library.css       # Bibliothèque : filtres, sliders, arbre, grille
-│   │   ├── history.css       # Historique
-│   │   ├── config.css        # Configuration
-│   │   ├── picker.css        # Sélecteur de dossiers
-│   │   ├── search.css        # Résultats de recherche
-│   │   └── login.css         # Page de connexion
-│   ├── js/                   # Logique frontend par partie
-│   │   ├── i18n.js           # Translations (fr, en, es, de, it, pt)
-│   │   ├── core/             # utils, format, modal
-│   │   ├── files/            # scan, render, rename, move, search, preview
-│   │   ├── library/          # tree, sort, filters, sliders, enrich, durations, actions, view (grille), preview
-│   │   ├── history/          # Historique
-│   │   ├── config/           # config, picker
-│   │   └── app.js            # Navigation + init
-│   ├── CleanFlick.png        # Logo
-│   └── CleanFlick.ico        # Favicon
 ```
 
 ---

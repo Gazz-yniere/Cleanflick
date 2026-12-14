@@ -436,8 +436,12 @@ def episode_files(path):
                         size = os.path.getsize(full)
                     except OSError:
                         size = 0
+                    try:
+                        mt = int(os.path.getmtime(full))
+                    except OSError:
+                        mt = 0
                     for key in episode_refs(f):
-                        fmap.setdefault(key, []).append({'name': f, 'size': size, 'path': full})
+                        fmap.setdefault(key, []).append({'name': f, 'size': size, 'path': full, 'mtime': mt})
     except Exception:
         pass
     _EP_FILE_CACHE[path] = (mtime, fmap)

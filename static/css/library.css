@@ -1,26 +1,20 @@
 /* ── Contrôles de la bibliothèque ────────────────────────────────────────── */
-.lib-sidebar-head { width: 100%; }
-.lib-view-toggle {
+/* Onglets Films/Séries : groupe segmenté.
+   Le traitement des boutons vient du base global .filter-btn (files.css). */
+.lib-type-toggle {
     display: flex; gap: 4px; padding: 4px;
     background: var(--c-surface2); border: 1px solid var(--c-border);
-    border-radius: var(--radius);
+    border-radius: var(--radius); flex-shrink: 0;
 }
-.lib-view-toggle .filter-btn {
-    flex: 1; justify-content: center; padding: 0 8px;
-    background: transparent; border-color: transparent; color: var(--c-text3);
-}
-.lib-view-toggle .filter-btn.active {
-    background: var(--c-surface3); border-color: var(--c-border2); color: var(--c-bright);
-}
-.lib-view-toggle .filter-btn i { font-size: 1.15em; }
 .lib-side-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .lib-side-title {
     font-size: 0.9em; font-weight: 650; color: var(--c-bright);
 }
 .lib-reset-all {
-    display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px;
-    color: var(--c-text3); background: transparent; border: 0;
-    border-radius: var(--radius-sm); cursor: pointer; font: inherit; font-size: 0.82em;
+    display: inline-flex; align-items: center; gap: 6px; padding: 0 10px;
+    height: 30px; border: 1px solid transparent;
+    color: var(--c-text3); background: transparent;
+    border-radius: var(--radius-sm); cursor: pointer; font-size: 0.9em; font-weight: 500;
 }
 .lib-reset-all:hover { color: var(--c-accent-hv); background: var(--c-accent-dim); }
 .lib-reset-all:focus-visible, .lib-filter-clear:focus-visible, .lib-side-reset:focus-visible {
@@ -28,7 +22,7 @@
 }
 
 .lib-side-search {
-    display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 9px;
+    display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 9px;
     background: var(--c-surface3); border: 1px solid var(--c-border);
     border-radius: var(--radius); color: var(--c-text3);
     transition: border-color var(--dur-fast) var(--ease-out);
@@ -36,7 +30,7 @@
 .lib-side-search:focus-within, .lib-side-search.active { border-color: var(--c-accent); }
 .lib-side-search > .mdi { width: auto; height: auto; font-size: 1.15em; }
 .lib-side-search input[type="search"] {
-    flex: 1; min-width: 0; height: 36px; border: 0; outline: 0;
+    flex: 1; min-width: 0; height: 28px; border: 0; outline: 0;
     background: transparent; color: var(--c-text); font: inherit;
 }
 .lib-side-search input[type="search"]::placeholder { color: var(--c-text3); }
@@ -44,34 +38,27 @@
 
 .lib-filter-field { display: grid; gap: 5px; color: var(--c-text3); font-size: 0.82em; font-weight: 600; }
 .lib-filter-select {
-    width: 100%; height: 38px; padding: 0 10px;
+    width: 100%; height: 30px; padding: 0 10px;
     background: var(--c-surface3); border: 1px solid var(--c-border);
     border-radius: var(--radius-sm); color: var(--c-text); font: inherit; font-size: 0.9rem;
 }
 .lib-filter-select:focus-visible { outline: 2px solid var(--c-accent); outline-offset: 2px; }
 
-.lib-filter-group {
-    overflow: hidden; background: var(--c-surface2);
-    border: 1px solid var(--c-border); border-radius: var(--radius);
-}
-.lib-filter-group > summary,
-.lib-genre-section > summary {
+/* Panneau étalé dans le bandeau : pas de carte, juste une zone plate. */
+.lib-filter-group { background: transparent; border: none; }
+.lib-filter-group > summary {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    min-height: 40px; padding: 0 10px; list-style: none;
+    min-height: 34px; padding: 0 4px; list-style: none;
     color: var(--c-text); font-size: 0.9em; font-weight: 600; cursor: pointer;
 }
-.lib-filter-group > summary::-webkit-details-marker,
-.lib-genre-section > summary::-webkit-details-marker { display: none; }
-.lib-filter-group > summary > span:first-child,
-.lib-genre-section > summary > span:first-child { display: inline-flex; align-items: center; gap: 7px; }
-.lib-filter-group > summary > span:first-child .mdi,
-.lib-genre-section > summary > span:first-child .mdi { color: var(--c-text3); font-size: 1.15em; }
-.lib-filter-group > summary:hover, .lib-genre-section > summary:hover { color: var(--c-bright); }
+.lib-filter-group > summary::-webkit-details-marker { display: none; }
+.lib-filter-group > summary > span:first-child { display: inline-flex; align-items: center; gap: 7px; }
+/* Icône resserrée sur le glyphe : le bloc 30 px de .mdi la désalignait du texte. */
+.lib-filter-group > summary > span:first-child .mdi { color: var(--c-text3); font-size: 1.15em; width: auto; height: auto; line-height: 1; }
+.lib-filter-group > summary:hover { color: var(--c-bright); }
 .lib-details-chevron { color: var(--c-text3); transition: transform var(--dur-fast) var(--ease-out); }
 .lib-filter-group[open] > summary .lib-details-chevron { transform: rotate(180deg); }
-.lib-genre-section[open] > summary .lib-details-chevron { transform: rotate(180deg); }
-.lib-filter-group[open] > summary { border-bottom: 1px solid var(--c-border); }
-.lib-filter-group-body { display: grid; gap: 8px; padding: 9px; }
+.lib-filter-group-body { display: grid; gap: 14px 18px; padding: 14px 4px 16px; border-top: 1px solid var(--c-border); }
 .lib-filter-count, .lib-genre-count {
     min-width: 20px; padding: 1px 6px; border-radius: var(--radius-pill);
     background: var(--c-accent-dim); color: var(--c-accent-hv);
@@ -79,42 +66,45 @@
 }
 .lib-filter-count[hidden], .lib-genre-count[hidden] { display: none; }
 
-.lib-genre-section { overflow: hidden; background: var(--c-surface3); border-radius: var(--radius-sm); }
-.lib-genre-section.active > summary { color: var(--c-accent-hv); }
-.lib-genre-section > summary { min-height: 36px; padding: 0 8px; }
+/* Genre : liste toujours visible — en-tête simple, sans chevron ni repli. */
+.lib-genre-section { background: transparent; }
+.lib-genre-head { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 4px; }
+.lib-genre-title { display: inline-flex; align-items: center; gap: 7px; font-size: 0.9em; font-weight: 600; color: var(--c-text); }
+.lib-genre-title .mdi { color: var(--c-text3); font-size: 1.15em; width: auto; height: auto; line-height: 1; }
+.lib-genre-section.active .lib-genre-title { color: var(--c-accent-hv); }
 .lib-filter-clear {
-    display: block; margin: 0 8px 4px auto; padding: 3px 6px;
-    color: var(--c-text3); background: transparent; border: 0;
-    border-radius: var(--radius-sm); cursor: pointer; font: inherit; font-size: 0.8em;
+    margin-left: auto; height: 30px; padding: 0 10px;
+    display: inline-flex; align-items: center; gap: 6px;
+    color: var(--c-text3); background: transparent; border: 1px solid transparent;
+    border-radius: var(--radius-sm); cursor: pointer; font-size: 0.9em; font-weight: 500;
 }
-.lib-filter-clear:hover { color: var(--c-accent-hv); background: var(--c-accent-dim); }
-.lib-filter-list {
-    display: flex; flex-direction: column; gap: 2px; max-height: 180px;
-    overflow-y: auto; padding: 0 6px 6px;
-}
+.lib-filter-clear:hover { color: var(--c-accent-hv); background: var(--c-surface3); }
+/* Genres en chips horizontaux : scannables d'un coup d'œil. */
+.lib-filter-list { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 0 4px; }
 .lib-facet-item {
-    display: flex; align-items: center; gap: 8px; padding: 4px 8px;
-    border-radius: var(--radius); cursor: pointer; color: var(--c-text);
-    font-size: 1em; white-space: nowrap;
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px;
+    border: 1px solid var(--c-border2); border-radius: var(--radius-pill);
+    cursor: pointer; color: var(--c-text2); font-size: 0.85em; white-space: nowrap;
+    transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out),
+        border-color var(--dur-fast) var(--ease-out);
 }
-.lib-facet-item:hover { background: var(--c-surface2); }
-.lib-facet-item input { accent-color: var(--c-accent); cursor: pointer; }
+.lib-facet-item:hover { background: var(--c-surface3); color: var(--c-bright); }
+.lib-facet-item input { display: none; }
+.lib-facet-item:has(input:checked) {
+    background: var(--c-accent-dim); color: var(--c-accent-hv); border-color: transparent;
+}
 
 /* ── Plages de filtres ───────────────────────────────────────────────────── */
 .lib-slider-empty { padding: 8px 4px; color: var(--c-text3); font-size: 0.95em; }
-.lib-side-slider {
-    padding: 8px 9px 10px; background: var(--c-surface3);
-    border: 1px solid transparent; border-radius: var(--radius-sm);
-}
-.lib-side-slider.active { border-color: var(--c-accent); }
+.lib-side-slider { padding: 0; background: transparent; border: none; }
 .lib-side-slider.active .lib-side-slider-label { color: var(--c-accent-hv); }
 
 /* ── Slider double poignée ─────────────────────────────────────────────────── */
 .dual-slider { width: 100%; }
 .dual-slider__values {
     display: flex; justify-content: space-between; gap: 8px;
-    font-size: 0.95em; font-weight: bold; color: var(--c-accent);
-    margin-bottom: 10px; font-variant-numeric: tabular-nums;
+    font-size: 0.82em; font-weight: 500; color: var(--c-text2);
+    margin-bottom: 2px; font-variant-numeric: tabular-nums;
 }
 .dual-slider__track { position: relative; height: 20px; }
 .dual-slider__track .dual-slider__range {
@@ -127,75 +117,128 @@
 }
 .dual-slider__track .dual-slider__range::-webkit-slider-thumb {
     -webkit-appearance: none; appearance: none; pointer-events: auto;
-    width: 16px; height: 16px; margin-top: 2px; border-radius: 50%;
-    background: var(--c-bright); border: 2px solid var(--c-accent);
-    box-shadow: 0 1px 4px rgba(0,0,0,0.5); cursor: grab;
+    width: 12px; height: 12px; margin-top: 4px; border-radius: 50%;
+    background: var(--c-accent); border: 2px solid var(--c-bg);
+    box-shadow: 0 1px 3px rgba(0,0,0,0.5); cursor: grab;
 }
 .dual-slider__track .dual-slider__range::-webkit-slider-thumb:active { cursor: grabbing; }
 .dual-slider__track .dual-slider__range::-moz-range-track {
     height: 20px; background: transparent; border: none;
 }
 .dual-slider__track .dual-slider__range::-moz-range-thumb {
-    pointer-events: auto; width: 14px; height: 14px; border-radius: 50%;
-    background: var(--c-bright); border: 2px solid var(--c-accent);
-    box-shadow: 0 1px 4px rgba(0,0,0,0.5); cursor: grab;
+    pointer-events: auto; width: 12px; height: 12px; border-radius: 50%;
+    background: var(--c-accent); border: 2px solid var(--c-bg);
+    box-shadow: 0 1px 3px rgba(0,0,0,0.5); cursor: grab;
 }
 .dual-slider__track .dual-slider__range::-moz-range-thumb:active { cursor: grabbing; }
 .dual-slider__fill {
     position: absolute; top: 50%; transform: translateY(-50%);
-    height: 4px; border-radius: 2px; background: var(--c-accent);
+    height: 3px; border-radius: 2px; background: var(--c-accent);
 }
 .dual-slider__ticks {
     display: flex; justify-content: space-between; margin-top: 4px;
-    padding: 0 8px; /* demi-largeur du thumb : aligne les ticks sur les positions réelles */
-    font-size: 0.8em; color: var(--c-text3);
+    padding: 0 6px; /* demi-largeur du thumb : aligne les ticks sur les positions réelles */
+    font-size: 0.75em; color: var(--c-text4);
 }
 
-/* ── Bibliothèque : panneau de filtres + contenu ──────────────────────────── */
-.lib-layout { display: flex; gap: 20px; align-items: flex-start; }
+/* ── Bibliothèque : bandeau de filtres sticky en haut ─────────────────────── */
+/* Le bandeau reste visible au-dessus de l'arborescence pendant le scroll ;
+   les filtres avancés se déploient en dessous, dans le même bloc sticky. */
+.lib-layout { display: flex; flex-direction: column; }
 .lib-sidebar {
-    flex: 0 0 260px; width: 260px; position: sticky; top: 12px;
-    display: flex; flex-direction: column; gap: 12px;
-    max-height: calc(100vh - 24px); overflow-y: auto; overscroll-behavior: contain;
-    background: var(--c-surface2); border: 1px solid var(--c-border);
-    border-radius: var(--radius-lg); padding: 14px;
+    position: sticky; top: 0; z-index: 40;
+    flex: none; align-self: stretch;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    margin: -24px -24px 16px; padding: 10px 24px 12px;
+    max-height: calc(100vh - 8px); overflow-y: auto; overscroll-behavior: contain;
+    background: var(--c-surface);
+    border: none; border-bottom: 1px solid var(--c-border);
+    box-shadow: 0 10px 18px -14px rgba(0,0,0,0.6);
 }
-.lib-sidebar > .filter-btn { width: 100%; justify-content: flex-start; }
-.lib-side-slider-head {
-    display: flex; align-items: center; justify-content: space-between;
-    margin-bottom: 6px;
+.lib-sidebar > .filter-btn { width: auto; justify-content: flex-start; }
+/* Le titre « Filtres » est redondant dans un bandeau qui EST les filtres. */
+.lib-side-heading .lib-side-title { display: none; }
+.lib-side-heading { gap: 0; }
+.lib-side-search { flex: 1 1 170px; min-width: 140px; }
+/* État : label + select sur une seule ligne dans le bandeau. */
+.lib-filter-field { display: flex; align-items: center; gap: 7px; }
+.lib-filter-field .lib-filter-select { width: auto; height: 30px; }
+/* Filtres avancés : le summary tient sur la ligne du bandeau comme un bouton ;
+   le corps déplié occupe la ligne pleine largeur du dessous. */
+.lib-sidebar > .lib-filter-group { display: contents; }
+.lib-filter-group > summary {
+    justify-content: flex-start; gap: 6px;
+    height: 30px; padding: 0 10px; border-radius: var(--radius-sm);
+    color: var(--c-text3); font-size: 0.9em; font-weight: 500;
+}
+.lib-filter-group > summary:hover { background: var(--c-surface3); color: var(--c-text); }
+.lib-filter-group[open] > summary { background: var(--c-accent-dim); color: var(--c-accent-hv); }
+/* Corps déplié : une ligne par filtre — nom | barre | réinitialiser —
+   disposée sur 2 colonnes (2×2) ; le genre occupe la pleine largeur. */
+.lib-filter-group-body {
+    width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 28px; row-gap: 8px;
+    padding: 14px 4px 16px; border-top: 1px solid var(--c-border);
+}
+.lib-genre-section { grid-column: 1 / -1; }
+.lib-filter-group:not([open]) ~ .lib-filter-group-body { display: none; }
+.lib-side-slider {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center; gap: 12px;
 }
 .lib-side-slider-label {
-    display: inline-flex; align-items: center; gap: 6px;
+    display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
     font-size: 0.86em; font-weight: 600; color: var(--c-text2);
 }
+.lib-side-slider-label .mdi { width: auto; height: auto; line-height: 1; font-size: 1.15em; }
+/* Valeurs live à gauche de la barre, barre entre le nom et le reset. */
+.lib-side-slider .dual-slider { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 10px; }
+.lib-side-slider .dual-slider__values { margin: 0; gap: 2px; justify-content: flex-start; }
+.lib-side-slider .dual-slider__val--hi::before { content: '– '; }
+.lib-side-slider .dual-slider__ticks { display: none; }
 .lib-side-reset {
-    background: none; border: none; color: var(--c-text3); cursor: pointer;
-    padding: 2px 4px; border-radius: 4px; font-size: 1em; line-height: 1;
+    width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center;
+    background: transparent; border: 1px solid transparent; border-radius: var(--radius-sm);
+    color: var(--c-text3); cursor: pointer;
 }
-.lib-side-reset:hover { color: var(--c-accent); }
-.lib-sort-group { display: grid; gap: 8px; }
-.lib-sort-options { display: grid; gap: 5px; }
-.lib-sort-options .filter-btn {
-    width: 100%; min-width: 0; justify-content: flex-start;
-    height: 34px; padding: 0 10px; background: transparent; border-color: transparent; color: var(--c-text2);
-}
-.lib-sort-options .filter-btn.active { background: var(--c-accent-dim); border-color: transparent; color: var(--c-accent-hv); }
-.lib-sort-options .filter-btn:hover:not(.active) { background: var(--c-surface3); border-color: var(--c-border); }
+.lib-side-reset:hover { background: var(--c-surface3); color: var(--c-accent-hv); }
+/* Tri : boutons compacts alignés à droite du bandeau. */
+.lib-sort-group { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.lib-sort-group .lib-side-title { display: none; }
+.lib-sort-options { display: flex; flex-direction: row; gap: 4px; }
 .lib-main { flex: 1; min-width: 0; }
+/* Écrans intermédiaires : le tri passe en icônes seules pour que tout le
+   bandeau tienne sur une ligne. */
+@media (max-width: 1700px) {
+    .lib-sort-options .filter-btn span { display: none; }
+    .lib-sort-options .filter-btn { padding: 0 6px; }
+    .lib-reset-all span, .lib-filter-field > span, #lib-filter-missing span { display: none; }
+    .lib-side-search { flex-basis: 90px; min-width: 80px; }
+    .lib-filter-group > summary span[data-i18n="lib_filter_more"] { display: none; }
+}
 @media (max-width: 900px) {
-    .lib-layout { flex-direction: column; }
-    .lib-sidebar { position: static; width: 100%; max-height: none; flex: none; }
+    .lib-sidebar { margin: -16px -16px 12px; padding: 8px 16px 10px; gap: 6px; }
+    /* Mobile : trois rangées intentionnelles — contrôles (type, reset,
+       tri poussé à droite), recherche pleine largeur, puis select + chips +
+       summary facettes. Sans order, le tri tombait seul sur une 4e ligne.
+       Libellés en icônes seules (type inclus, il vit dans .lib-type-toggle),
+       heading « Filtres » masqué, select resserré et summary compact pour
+       que chaque rangée tienne dans les ~324 px de contenu. */
+    .lib-sort-group { margin-left: auto; order: 1; }
+    .lib-sidebar > .filter-btn span,
+    .lib-type-toggle .filter-btn span { display: none; }
+    .lib-sidebar > .filter-btn,
+    .lib-type-toggle .filter-btn { padding: 0 8px; }
+    .lib-side-heading { display: none; }
+    .lib-side-search { flex: 1 1 100%; order: 2; }
+    .lib-filter-field, #lib-filter-missing, #lib-filter-nometa, #lib-filter-dup,
+    .lib-filter-group > summary { order: 3; }
+    .lib-filter-field .lib-filter-select { width: 84px; }
+    .lib-filter-group > summary { padding: 0 6px; gap: 2px; }
+    .lib-filter-group-body { order: 4; grid-template-columns: minmax(0, 1fr); }
 }
 
-/* ── Library tree ────────────────────────────────────────────────────────── */
-.lib-legend { display: flex; align-items: center; gap: 6px; font-size: 1em; color: var(--c-text3); margin-top: 14px; justify-content: center; }
-.lib-size { font-size: 1em; color: var(--c-text4); flex-shrink: 0; margin-left: 8px; white-space: nowrap; }
-.lib-ep-count {
-    font-size: 0.95em; color: var(--c-accent); background: var(--c-surface3);
-    padding: 1px 8px; border-radius: 8px; flex-shrink: 0; margin-left: 8px; white-space: nowrap;
-}
-.lib-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 7px; min-width: 0; font-size: 1em; color: var(--c-text4); }
+/* ── Chips méta + badges (cartes de la grille) ───────────────────────────── */
 .chip { display: inline; padding: 0; background: none; border: none; border-radius: 0; font-size: 1em; line-height: 1.5; white-space: nowrap; }
 .chip-rating  { color: var(--c-warning); font-weight: 600; }
 .chip-eprating { color: var(--c-text2); font-weight: 600; }
@@ -206,34 +249,11 @@
 .chip-genre   { color: var(--c-text3); }
 .chip-date    { color: var(--c-text4); }
 .chip-ep      { color: var(--c-accent); }
-.lib-lead { flex-shrink: 0; align-self: center; }
-.lib-poster.lib-lead { width: 34px; height: 48px; object-fit: cover; border-radius: 4px; background: var(--c-surface2); }
-.lib-node { font-size: 1em; }
-.lib-row {
-    display: flex; align-items: center; gap: 10px;
-    padding: 6px 10px; border-radius: var(--radius); transition: background 0.15s;
-}
-.lib-row--dir { cursor: pointer; color: var(--c-bright); font-weight: 500; border-bottom: 1px solid var(--c-surface3); }
-.lib-row--dir:hover { background: var(--c-surface2); }
-.lib-row--file { color: var(--c-text2); padding-left: 36px; }
-.lib-row--file:hover { background: var(--c-surface2); }
-.lib-row--file.transferring { position: relative; }
-.lib-row--file .transfer-cell {
-    position: absolute; inset: 0; min-height: 0; display: block; z-index: 5;
-}
-.lib-row--empty { padding-left: 36px; color: var(--c-text4); font-style: italic; gap: 10px; }
-.lib-toggle { width: 30px; margin-right: 6px; flex-shrink: 0; color: var(--c-text3); display: inline-flex; align-items: center; justify-content: center; }
-.lib-toggle i { transition: transform var(--dur-fast) var(--ease-out); }
-.lib-toggle i.open { transform: rotate(90deg); }
-.lib-icon-dir  { color: var(--c-accent); font-size: 30px; flex-shrink: 0; }
-.lib-icon-file { color: var(--c-text4); font-size: 30px; flex-shrink: 0; }
-.lib-name { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
-.lib-name-main { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.lib-name--file { color: var(--c-text); }
-.lib-count { font-size: 1em; color: var(--c-text4); background: var(--c-surface3); padding: 1px 6px; border-radius: 8px; flex-shrink: 0; }
-.lib-empty-label { font-size: 1em; color: var(--c-text4); }
-.lib-loading { padding: 6px 36px; color: var(--c-text4); font-size: 1em; }
-.lib-loading--error { color: var(--c-error); }
+.chip-media   { color: var(--c-text3); }
+/* Drapeaux qualité sur les cartes de la grille (coin bas droit). */
+.lib-card-flags { position: absolute; bottom: 6px; right: 8px; z-index: 2; display: flex; align-items: center; gap: 5px; }
+.lib-card-flags i { font-size: 15px; line-height: 1; color: var(--c-warning); }
+.lib-card-flags i.mdi-content-copy { color: var(--c-info); }
 .lib-spinner {
     display: inline-block; width: 16px; height: 16px;
     border: 2px solid var(--c-surface3); border-top: 2px solid var(--c-accent);
@@ -241,67 +261,12 @@
 }
 .chip-duration-pending { display: inline-flex; align-items: center; gap: 5px; }
 .lib-spinner--chip { width: 11px; height: 11px; border-width: 1.5px; }
-.lib-children { border-left: 1px solid var(--c-surface3); margin-left: 28px; }
 .lib-badge {
     display: inline-flex; align-items: center; justify-content: center;
-    width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0; font-size: 1.05em;
+    width: 24px; height: 24px; border-radius: 50%; flex-shrink: 0; font-size: 1em;
 }
-.lib-badge--ok   { color: var(--c-success); }
+
 .lib-badge--warn { color: var(--c-warning); }
-.lib-missing-badge {
-    display: inline-flex; align-items: center; justify-content: center;
-    min-width: 30px; height: 30px; padding: 0 5px; border-radius: 15px; flex-shrink: 0;
-    font-size: 1em; font-weight: 600; color: var(--c-bright);
-    background: var(--c-error); cursor: default;
-}
-.lib-missing-badge:empty { display: none; }
-.lib-upcoming-badge {
-    display: inline-flex; align-items: center; justify-content: center;
-    min-width: 30px; height: 30px; padding: 0 5px; border-radius: 15px; flex-shrink: 0;
-    font-size: 1em; font-weight: 600; color: var(--c-bg);
-    background: var(--c-warning); cursor: default;
-}
-.lib-upcoming-badge:empty { display: none; }
-.lib-row--missing {
-    padding-left: 36px;
-    border: 1px solid var(--c-error-bd);
-    border-radius: var(--radius-sm);
-    background: var(--c-error-soft);
-    color: var(--c-text4);
-    opacity: 0.75;
-}
-.lib-row--missing:hover { background: var(--c-error-soft2); }
-.lib-row--missing .lib-name-main,
-.lib-row--missing .lib-missing-item {
-    color: var(--c-text4);
-    font-family: var(--font-mono, monospace);
-}
-.lib-row--missing .lib-icon-file { opacity: 0.5; }
-.lib-row--missing .lib-badge i { color: var(--c-warning); }
-.lib-row--upcoming .lib-badge i { color: var(--c-warning); }
-.lib-row--upcoming {
-    padding-left: 36px;
-    border: 1px solid var(--c-warning-bd);
-    border-radius: var(--radius-sm);
-    background: var(--c-warning-soft);
-    color: var(--c-text4);
-    opacity: 0.85;
-}
-.lib-row--upcoming:hover { background: var(--c-warning-soft2); }
-.lib-row--upcoming .lib-name-main,
-.lib-row--upcoming .lib-missing-item {
-    color: var(--c-text4);
-    font-family: var(--font-mono, monospace);
-}
-.lib-row--upcoming .lib-icon-file { opacity: 0.5; }
-.lib-upcoming-date {
-    font-family: var(--font-mono, monospace);
-    font-size: 1em;
-    font-weight: 600;
-    color: var(--c-text2);
-    margin-left: 10px;
-    flex-shrink: 0;
-}
 #libRenameConfirmBody {
     scrollbar-width: thin;
     scrollbar-color: var(--c-border2) transparent;
@@ -377,36 +342,16 @@
     .lib-rename-columns { display: none; }
     .lib-rename-sep { transform: rotate(90deg); justify-self: center; }
 }
-.lib-actions { display: flex; gap: 6px; flex-shrink: 0; margin-left: 8px; }
-.lib-row--dir .lib-actions .btn-small {
-    width: 30px; height: 30px; border-radius: 50%;
-}
 .lib-tvdb-link {
-    width: 24px; height: 24px; padding: 0;
-    background: transparent; color: var(--c-success); border: 0;
-    border-radius: 0;
+    width: 30px; height: 30px; padding: 0;
+    background: transparent; color: var(--c-success); border: 1px solid transparent;
+    border-radius: var(--radius-sm);
     align-self: center; align-items: center; justify-content: center;
     line-height: 1;
 }
 .lib-tvdb-link:hover { background: transparent; color: var(--c-success-hv); }
-.lib-tvdb-link i { font-size: 1.7em; line-height: 1; vertical-align: middle; }
+.lib-tvdb-link i { line-height: 1; vertical-align: middle; }
 
-/* ── Aperçu poster au survol ─────────────────────────────────────────────── */
-.lib-poster-preview {
-    position: fixed; z-index: 1000; width: 170px;
-    background: var(--c-surface); border: 1px solid var(--c-border);
-    border-radius: var(--radius); box-shadow: var(--shadow);
-    padding: 6px; pointer-events: none;
-    animation: libPosterFade 0.12s ease-out;
-}
-@keyframes libPosterFade { from { opacity: 0; } to { opacity: 1; } }
-.lib-poster-preview img {
-    width: 100%; aspect-ratio: 2 / 3; object-fit: cover;
-    border-radius: 4px; background: var(--c-surface2); display: block;
-}
-.lib-poster-preview-meta { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; }
-.lib-poster-preview-title { font-size: 0.95em; font-weight: 600; color: var(--c-bright); line-height: 1.3; }
-.lib-poster-preview-chips { display: flex; flex-wrap: wrap; gap: 3px 8px; font-size: 0.85em; }
 
 /* ── Vue grille (bibliothèque) ───────────────────────────────────────────── */
 .lib-grid {
@@ -454,7 +399,7 @@
 .lib-card-counts .lib-card-count { position: static; }
 .lib-card-count--missing { background: var(--c-error); }
 .lib-card-count--upcoming { background: var(--c-warning-deep); }
-.lib-card-count--upcoming i { font-size: 1em; width: auto; height: auto; }
+.lib-card-count--upcoming i, .lib-card-count--missing i { font-size: 1em; width: auto; height: auto; }
 .lib-card-badge { position: absolute; top: 4px; left: 4px; z-index: 2; }
 .lib-card-actions {
     position: absolute; top: 4px; right: 4px; z-index: 2;
@@ -462,101 +407,229 @@
 }
 .lib-card:hover .lib-card-actions { opacity: 1; }
 .lib-card-actions > * {
-    width: 32px; height: 32px; padding: 0;
+    width: 30px; height: 30px; padding: 0;
     display: flex; align-items: center; justify-content: center;
-    background: rgba(0, 0, 0, .55); border: none; border-radius: 50%;
+    background: rgba(0, 0, 0, .55); border: none; border-radius: var(--radius-sm);
     color: var(--c-success); cursor: pointer; text-decoration: none;
 }
 .lib-card-actions > *:hover { color: var(--c-success-hv); }
-.lib-card-actions i { font-size: 25px; line-height: 1; display: block; align-content: center; }
+.lib-card-actions i { line-height: 1; display: block; }
 .lib-card-actions .mdi-open-in-new { padding-left: 2px; }
 
-/* Carte série expandée : prend toute la largeur de la grille.
-   3 colonnes : infos (même poster que la carte repliée) · saisons · épisodes. */
-.lib-card--expanded {
-    grid-column: 1 / -1; display: grid;
-    grid-template-columns: 200px auto 1fr;
-    gap: 12px; padding: 10px; align-items: stretch;
-    min-height: 450px; max-height: 450px;
+/* Carte ouverte (série ou film) : liseré accent tant que la popin est affichée. */
+.lib-card--open { border-color: var(--c-accent); box-shadow: 0 0 0 1px var(--c-accent); }
+.lib-card--open:hover { transform: none; }
+
+/* ── Popin fiche série / film (vue grille) ────────────────────────────────────
+   Dialog par-dessus la grille : la grille ne reflowe jamais. Pile unique —
+   head (poster + méta + actions), puis corps propre à chaque mode (bande
+   saisons + épisodes pour les séries ; histoire/casting/similaires pour les
+   films). */
+.lib-detail-modal .lib-detail-content {
+    max-width: 980px; width: min(980px, 94vw); max-height: 88vh;
+    padding: 18px; display: flex; flex-direction: column; gap: 12px;
+    overflow: hidden; position: relative; overscroll-behavior: contain;
 }
-.lib-card--expanded:hover { transform: none; }
-.lib-sd-info { position: relative; min-width: 0; }
-.lib-sd-info .lib-card-poster { width: 200px; }
-.lib-sd-info .lib-card-body { padding: 6px 2px 0; }
+/* Fond stable tant que la popin est ouverte : l'animation de sortie WAAPI de
+   core/modal.js (background 0.65 → 0) part alors de la vraie couleur, sans
+   flash noir avant la fermeture ; overscroll interne sans propagation. */
+.lib-detail-modal.active { background: rgba(0,0,0,0.65); animation: none; }
+.lib-sd-eps, .lib-movie-body, .lib-movie-similar, .lib-sd-seasons { overscroll-behavior: contain; }
+/* Histoire d'une série : section compacte au-dessus de la bande saisons. */
+.lib-series-story { flex: 0 0 auto; max-height: 110px; overflow-y: auto; }
+.lib-detail-close { flex: 0 0 auto; }
+.lib-detail-head { display: flex; align-items: flex-start; gap: 14px; }
+.lib-detail-poster {
+    width: 150px; aspect-ratio: 2 / 3; object-fit: cover; flex: 0 0 auto;
+    border-radius: var(--radius); background: var(--c-surface3); display: block;
+}
+/* Rangée de tête unique : titre en gros, chips épisodes à sa droite, puis note,
+   boutons et croix alignés à droite sur la même ligne (tous en 30 px). */
+.lib-detail-headinfo { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.lib-detail-titlerow { display: flex; align-items: center; gap: 8px; }
+/* Conteneur des drapeaux/chips épisodes/note dans la rangée du titre :
+   display contents sur desktop (les enfants participent à la rangée comme
+   avant), bloc séparé en mobile pour libérer la rangée du titre. */
+.lib-detail-headsub { display: contents; }
+/* Le titre de la popin wrappe sur plusieurs lignes : overflow visible (l'ellipsis
+   des cartes grille rognait le bas des lettres avec line-height serré) et
+   interligne ample pour les descendantes (g, y, p). */
+.lib-detail-titlerow .lib-card-title {
+    flex: 0 1 auto; min-width: 0; white-space: normal;
+    overflow: visible; text-overflow: clip;
+    font-size: 1.45em; font-weight: 700; line-height: 1.3;
+}
+.lib-detail-titlerow .lib-card-counts { position: static; flex: 0 0 auto; }
+.lib-detail-titlerow .lib-detail-rating { flex: 0 0 auto; margin-left: auto; }
+.lib-detail-titlerow .lib-card-flags,
+.lib-detail-titlerow .lib-card-badge { position: static; }
+.lib-detail-metaline { display: flex; flex-wrap: wrap; gap: 3px 6px; font-size: .8em; }
+.lib-detail-metaline .chip-size { color: var(--c-text3); }
+.lib-detail-casting {
+    display: flex; flex-direction: column; gap: 6px;
+    border-top: 1px solid var(--c-border); padding-top: 6px; margin-top: 2px;
+}
+.lib-detail-casting:empty { display: none; }
+.lib-detail-casting-list {
+    display: flex; flex-wrap: wrap; gap: 4px 12px;
+    font-size: .85em; color: var(--c-text2); line-height: 1.35;
+}
+/* Boutons du head : en ligne après la note, langue .btn-small du reste du site. */
+.lib-detail-actions {
+    display: flex; flex-direction: row; align-items: center; gap: 4px; flex: 0 0 auto;
+}
+.lib-detail-actions i { line-height: 1; display: block; }
+.lib-detail-body { min-height: 0; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+.lib-detail-body > .lib-sd-seasons { flex: 0 0 auto; }
+.lib-detail-body > .lib-sd-eps { flex: 1; }
+.lib-detail-body > .lib-movie-body { overflow-y: auto; min-height: 0; }
+
+/* Mode film : sections histoire / casting / similaires, un seul scroll. */
+.lib-movie-body { display: flex; flex-direction: column; gap: 14px; padding: 2px; }
+.lib-movie-sec h4, .lib-detail-casting h4 {
+    margin: 0 0 6px; font-size: .8em; font-weight: 600; letter-spacing: .06em;
+    text-transform: uppercase; color: var(--c-text3);
+}
+.lib-detail-casting h4 { margin: 0; }
+.lib-movie-sec p { margin: 0; color: var(--c-text2); line-height: 1.55; font-size: .95em; }
+.lib-movie-cast { color: var(--c-bright); }
+/* Bandeaux « similaires » : de vraies cartes grille (même markup libCardHtml)
+   qui se partagent la largeur de la popin — jamais de débordement horizontal :
+   chaque carte grandit jusqu'à 200 px puis rétrécit pour que la rangée entière
+   tienne dans la max-width du dialog, quel que soit le nombre de tuiles. */
+.lib-movie-similar {
+    display: flex; gap: 10px; padding: 4px 2px 6px;
+    overflow-x: hidden; overflow-y: auto; max-height: 42vh; scrollbar-width: none;
+}
+.lib-movie-similar::-webkit-scrollbar { display: none; }
+.lib-movie-similar .lib-card { flex: 1 1 0; min-width: 0; max-width: 200px; cursor: pointer; }
+/* Titre des cartes similaires : deux lignes avant ellipsis (la rangée unique
+   d'ellipsis coupait les titres au milieu des mots). */
+.lib-movie-similar .lib-card-title {
+    white-space: normal; display: -webkit-box; -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical; overflow: hidden; margin-bottom: 2px;
+}
 
 .lib-grid-section { margin-bottom: 10px; }
 .lib-grid-section-head {
-    display: flex; align-items: center; gap: 8px;
+    display: flex; align-items: center; gap: 10px;
     font-size: 1.05em; font-weight: 600; color: var(--c-bright);
-    padding: 6px 4px; cursor: pointer; user-select: none;
+    padding: 6px 4px;
 }
-.lib-grid-section-head:hover { color: var(--c-accent); }
-.lib-grid-section-head > i:first-child { color: var(--c-text3); font-size: 1.1em; transition: transform var(--dur-fast) var(--ease-out); }
-.lib-grid-section-head > i:first-child.open { transform: rotate(90deg); }
-.lib-grid-section-head > i:nth-child(2) { color: var(--c-accent); }
+.lib-grid-section-head > i {
+    width: 26px; height: 26px; border-radius: 8px;
+    background: var(--c-accent-dim); color: var(--c-accent-hv);
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 1.05em; flex-shrink: 0;
+}
+/* Filet dégradé entre le titre et le compte : ligne de section éditoriale. */
+.lib-grid-section-head::after {
+    content: ''; order: 1; flex: 1; height: 1px;
+    background: linear-gradient(to right, var(--c-border), transparent);
+}
 .lib-grid-section-count {
-    font-size: .85em; font-weight: 400; color: var(--c-text3);
-    font-variant-numeric: tabular-nums;
+    order: 2;
+    padding: 2px 10px; border-radius: var(--radius-pill);
+    background: var(--c-accent-dim); color: var(--c-accent-hv);
+    font-size: .8em; font-weight: 600; font-variant-numeric: tabular-nums;
 }
-.lib-grid-section-body[hidden] { display: none; }
-/* ── Vue grille : détail série (colonnes de la carte expandée) ─────────────── */
-.lib-sd-count { display: inline-flex; align-items: center; gap: 3px; font-size: .9em; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--c-text3); }
+
+/* ── Vue grille : détail série (fiche expandée) ────────────────────────────── */
+.lib-sd-count { display: inline-flex; align-items: center; gap: 3px; font-size: .9em; font-weight: 600; font-variant-numeric: tabular-nums; color: inherit; }
 .lib-sd-count--missing { color: var(--c-error); }
 .lib-sd-count--upcoming { color: var(--c-upcoming); }
-.lib-sd-count i { font-size: 2em; vertical-align: -2px; align-content: center; }
-.lib-sd-seasons { display: flex; flex-direction: column; gap: 4px; width: 350px; max-width: 100%; min-height: 0; max-height: 100%; overflow-y: auto; padding: 6px; background: var(--c-surface2); border-radius: var(--radius); }
-.lib-sd-seasons::-webkit-scrollbar, .lib-sd-eps::-webkit-scrollbar { width: 8px; }
-.lib-sd-seasons::-webkit-scrollbar-thumb, .lib-sd-eps::-webkit-scrollbar-thumb { background: var(--c-border2); border-radius: 4px; }
-.lib-sd-seasons::-webkit-scrollbar-track, .lib-sd-eps::-webkit-scrollbar-track { background: transparent; }
-.lib-sd-season {
-    display: flex; align-items: center; gap: 10px;
-    padding: 6px 8px; border: none; border-radius: var(--radius);
-    background: none; text-align: left; cursor: pointer;
-    color: var(--c-text); outline: none; transition: background .12s;
+.lib-sd-count i { font-size: 1em; width: auto; height: auto; line-height: 1; vertical-align: -2px; }
+/* Saisons : bande horizontale de pills dans la popin, chaque saison avec sa
+   jacket, son nom, son compte et ses drapeaux manquants/à venir. */
+/* Bande saisons : ascenseur horizontal visible mais discret quand les saisons
+   débordent ; padding bas 18 px pour que la barre passe sous les pills, pas
+   sur elles. Barre standard (scrollbar-width/scrollbar-color) plutôt que les
+   pseudo-éléments webkit : le thumb reprend le gris de survol du reste de
+   l'app (--c-surface2), track transparent, et plus de restes natifs (track
+   clair, flèches) qui cassaient la teinte. */
+.lib-sd-seasons {
+    display: flex; flex-direction: row; gap: 8px;
+    overflow-x: auto; overflow-y: hidden; padding: 2px 2px 18px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--c-surface2) transparent;
 }
-.lib-sd-season:hover { background: var(--c-surface3); }
-.lib-sd-season--active { background: var(--c-surface3); }
-.lib-sd-season--active .lib-sd-season-name { color: var(--c-accent); }
-.lib-sd-season-poster { width: 200px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 4px; background: var(--c-surface3); flex: 0 0 auto; }
-.lib-sd-season-poster--ph { display: flex; align-items: center; justify-content: center; color: var(--c-text4); font-size: .8em; font-weight: 600; }
-.lib-sd-season-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.lib-sd-season-name { font-weight: 600; color: var(--c-bright); font-size: .95em; }
-.lib-sd-counts { display: flex; flex-wrap: wrap; gap: 3px 6px; font-size: .85em; font-variant-numeric: tabular-nums; color: var(--c-text3); }
-.lib-sd-counts .lib-sd-count--missing { color: var(--c-error); }
-.lib-sd-counts .lib-sd-count--upcoming { color: var(--c-upcoming); }
-.lib-sd-eps { display: flex; flex-direction: column; gap: 2px; min-height: 0; max-height: 100%; overflow-y: auto; padding: 6px; background: var(--c-surface2); border-radius: var(--radius); }
+.lib-sd-season {
+    display: flex; align-items: center; gap: 10px; text-align: left;
+    padding: 6px; border: none; border-radius: var(--radius);
+    background: var(--c-surface2); cursor: pointer; outline: none;
+    color: var(--c-text3); font-size: 0.9em; font-weight: 500;
+    transition: background .12s, color .12s;
+}
+.lib-sd-season:hover { background: var(--c-surface3); color: var(--c-bright); }
+.lib-sd-season--active { background: var(--c-accent-dim); color: var(--c-accent-hv); }
+.lib-sd-season-jacket {
+    width: 64px; aspect-ratio: 2 / 3; object-fit: cover; flex: 0 0 auto;
+    border-radius: var(--radius-sm); background: var(--c-surface3);
+}
+.lib-sd-season-jacket--ph { display: flex; align-items: center; justify-content: center; color: var(--c-text4); font-size: 1.2em; }
+.lib-sd-season-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.lib-sd-season-name { font-weight: 600; color: inherit; }
+.lib-sd-counts { display: inline-flex; align-items: center; gap: 6px; font-size: .85em; font-variant-numeric: tabular-nums; color: inherit; opacity: .85; }
+.lib-sd-counts .lib-sd-count--missing, .lib-sd-counts .lib-sd-count--upcoming { opacity: 1; }
+/* Épisodes : liste sobre sous la bande saisons, seul scroll de la popin. */
+.lib-sd-eps {
+    display: flex; flex-direction: column; gap: 2px;
+    min-height: 0; overflow-y: auto;
+    padding: 6px; background: var(--c-surface2); border-radius: var(--radius);
+}
+.lib-sd-eps::-webkit-scrollbar { width: 8px; }
+.lib-sd-eps::-webkit-scrollbar-thumb { background: var(--c-border2); border-radius: 4px; }
+.lib-sd-eps::-webkit-scrollbar-track { background: transparent; }
 .lib-sd-eps.lib-sd-eps--swap { animation: libSdEpsFade .14s ease-out; }
 @keyframes libSdEpsFade { from { opacity: .35; } to { opacity: 1; } }
 .lib-sd-eps-empty { color: var(--c-text3); padding: 24px 10px; text-align: center; }
-.lib-sd-eps-head {
-    display: flex; align-items: center; gap: 10px;
-    padding: 6px 10px; border-radius: var(--radius);
-    font-size: 1em; font-weight: 700; color: var(--c-bright);
-}
-.lib-sd-eps-head .lib-sd-counts { margin-left: auto; }
+
 .lib-ep-row {
     display: flex; align-items: center; gap: 10px;
-    padding: 7px 10px; border-radius: var(--radius);
-    border-left: 3px solid transparent;
+    padding: 6px 10px; border-radius: var(--radius-sm);
 }
 .lib-ep-row:hover { background: var(--c-surface3); }
-.lib-ep-row--present { border-left-color: var(--c-accent); }
-.lib-ep-row--missing { border-left-color: var(--c-error); }
-.lib-ep-row--upcoming { border-left-color: var(--c-upcoming); opacity: .8; }
-.lib-ep-badge {
-    flex: 0 0 auto; width: 24px; height: 24px; border-radius: 50%;
-    display: flex; align-items: center; justify-content: center; font-size: .9em;
-}
-.lib-ep-row--present .lib-ep-badge { background: var(--c-success-soft); color: var(--c-success); }
-.lib-ep-row--missing .lib-ep-badge { background: rgba(231, 76, 60, .18); color: var(--c-error); }
-.lib-ep-row--upcoming .lib-ep-badge { background: var(--c-upcoming-soft); color: var(--c-upcoming); }
-.lib-ep-label { flex: 0 0 auto; min-width: 76px; font-weight: 600; color: var(--c-bright); font-variant-numeric: tabular-nums; }
+.lib-ep-row--upcoming { opacity: .75; }
+.lib-ep-state { flex: 0 0 auto; font-size: 15px; width: auto; height: auto; line-height: 1; }
+.lib-ep-row--present .lib-ep-state { color: var(--c-success); }
+.lib-ep-row--missing .lib-ep-state { color: var(--c-error); }
+.lib-ep-row--upcoming .lib-ep-state { color: var(--c-upcoming); }
+.lib-ep-label { flex: 0 0 auto; min-width: 62px; font-weight: 600; color: var(--c-bright); font-variant-numeric: tabular-nums; font-size: .9em; }
 .lib-ep-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--c-text2); }
 .lib-ep-size { flex: 0 0 auto; color: var(--c-text3); font-size: .9em; }
 .lib-ep-chips { display: inline-flex; gap: 3px 8px; flex: 0 0 auto; font-size: .85em; }
 @media (max-width: 900px) {
-    .lib-card--expanded { grid-template-columns: 1fr; grid-template-rows: none; max-height: none; }
-    .lib-sd-info .lib-card-poster { width: 120px; }
-    .lib-sd-seasons { width: 100%; max-height: 300px; }
-    .lib-sd-eps { max-height: 300px; }
+    .lib-detail-modal .lib-detail-content {
+        width: calc(100vw - 20px); max-height: calc(100vh - 20px); padding: 12px;
+    }
+    .lib-detail-head { flex-wrap: wrap; }
+    .lib-detail-poster { width: 110px; }
+    /* Titre + lien + croix sur la même ligne toujours : le titre tronque par
+       ellipsis ; note, chips épisodes et drapeaux tombent à une seconde rangée
+       (order 1/2/3 pour la rangée du titre, 4 pour tout le reste) au lieu de
+       chasser les boutons ou d'écraser le titre. */
+    .lib-detail-titlerow { flex-wrap: wrap; row-gap: 4px; }
+    .lib-detail-titlerow > * { order: 4; }
+    /* basis 0 : le titre partage la rangée avec lien et croix (basis auto le
+        faisait seul sur sa rangée) et grandit dans l'espace restant. */
+    .lib-detail-titlerow .lib-card-title {
+        order: 1; flex: 1 1 0; min-width: 0;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .lib-detail-titlerow .lib-detail-actions { order: 2; flex: 0 0 auto; }
+    .lib-detail-titlerow .lib-detail-close { order: 3; flex: 0 0 auto; }
+    /* Drapeaux/chips épisodes/note regroupés sur la seconde rangée : le titre
+       garde toute la rangée du titre (tronqué par ellipsis) avec lien et croix. */
+    .lib-detail-titlerow .lib-detail-headsub {
+        order: 5; display: flex; flex-wrap: wrap; align-items: center;
+        gap: 6px; width: 100%;
+    }
+    .lib-detail-titlerow .lib-detail-rating,
+    .lib-detail-titlerow .lib-card-counts { flex: 0 0 auto; }
+}
+/* Petit écran : la date de diffusion saute dans les lignes d'épisodes pour
+   laisser la place à la note, la durée et la taille. */
+@media (max-width: 600px) {
+    .lib-ep-chips .chip-epdate { display: none; }
+    .lib-ep-chips .chip-media { display: none; }
 }

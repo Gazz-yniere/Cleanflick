@@ -7,6 +7,7 @@ import uuid
 import shutil
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from flask import Blueprint, jsonify, request, redirect
@@ -16,15 +17,16 @@ from ..auth import login_required
 from ..history import append_history_batch
 from ..utils import _move_path, _migrate_file_cache, _refresh_scan_snapshot
 from .. import library
+from ..library import VIDEO_EXT
 from .. import naming
 from .. import duration
+from .. import mediaprobe
 from .. import watcher
 from ..api import omdb
 
 logger = logging.getLogger(__name__)
 bp = Blueprint('library', __name__)
 
-VIDEO_EXT = {'.mkv', '.mp4', '.avi', '.mov', '.wmv', '.m4v', '.ts', '.flv', '.webm'}
 _SIZE_INDEX_TTL = 24 * 60 * 60
 _SIZE_INDEX_LOCK = threading.Lock()
 _SIZE_INDEX_RUNNING = False
@@ -38,83 +40,107 @@ _LIBRARY_FLAT_LOCK = threading.Condition()
 _LIBRARY_FLAT_CACHE = {}
 _LIBRARY_FLAT_REFRESHING = set()
 
+# Marqueur [tvdbid-XXX] dans un nom de fichier ou de dossier.
+_TVDBID_RE = re.compile(r'\[tvdbid-([0-9]+)\]', re.I)
 
-def _refresh_library_metadata(key):
+
+def _media_roots():
+    """(chemin films, chemins séries) brute d'après la config ('' si absente)."""
+    cfg = state.config or {}
+    return (cfg.get('_movie_output_path') or cfg.get('movie_output_path') or '',
+            cfg.get('_tv_output_path') or cfg.get('tv_output_path') or '')
+
+
+def _size_record(path, size, mtime, is_video):
+    """Entrée du cache de tailles de fichiers bibliothèque."""
+    return {'path': path, 'parent': os.path.dirname(path),
+            'size': size, 'mtime': mtime, 'is_video': is_video}
+
+
+def _rename_history_entry(from_path, from_name, to_path, to_name):
+    """Entrée d'historique pour un renommage de fichier."""
+    return {'id': str(uuid.uuid4()), 'op': 'rename',
+            'date': time.strftime('%Y-%m-%d %H:%M:%S'),
+            'from_path': from_path, 'from_name': from_name,
+            'to_path': to_path, 'to_name': to_name}
+
+
+def _ttl_cache_refresh(cache, lock, refreshing, key, build, maxsize):
+    """Refresh en arrière-plan d'une entrée TTL : stocke la valeur neuve,
+    purge les clés les plus anciennes au-delà de maxsize, libère la clé."""
     try:
-        snapshot = db.library_metadata_snapshot()
+        value = build()
     except Exception:
-        logger.exception("Library metadata cache refresh failed")
+        logger.exception("Library cache refresh failed")
     else:
-        with _LIBRARY_META_LOCK:
-            _LIBRARY_META_CACHE[key] = (time.monotonic(), snapshot)
+        with lock:
+            cache[key] = (time.monotonic(), value)
+            if maxsize and len(cache) > maxsize:
+                cache.pop(min(cache, key=lambda k: cache[k][0]), None)
     finally:
-        with _LIBRARY_META_LOCK:
-            _LIBRARY_META_REFRESHING.discard(key)
-            _LIBRARY_META_LOCK.notify_all()
+        with lock:
+            refreshing.discard(key)
+            lock.notify_all()
+
+
+def _ttl_cache_get(cache, lock, refreshing, key, ttl, build, maxsize=None):
+    """Valeur TTL d'un cache de rendu bibliothèque.
+
+    Fraîche → la renvoie. Périmée → la renvoie et déclenche un refresh en
+    arrière-plan (1 thread max par clé). Absente → premier chargement
+    synchrone ; son exception remonte à l'appelant."""
+    with lock:
+        while True:
+            entry = cache.get(key)
+            if entry and time.monotonic() - entry[0] < ttl:
+                return entry[1]
+            if entry:
+                if key not in refreshing:
+                    refreshing.add(key)
+                    threading.Thread(
+                        target=_ttl_cache_refresh,
+                        args=(cache, lock, refreshing, key, build, maxsize),
+                        daemon=True).start()
+                return entry[1]
+            if key not in refreshing:
+                refreshing.add(key)
+                break
+            lock.wait()
+    try:
+        value = build()
+    except Exception:
+        with lock:
+            refreshing.discard(key)
+            lock.notify_all()
+        raise
+    with lock:
+        cache[key] = (time.monotonic(), value)
+        if maxsize and len(cache) > maxsize:
+            cache.pop(min(cache, key=lambda k: cache[k][0]), None)
+        refreshing.discard(key)
+        lock.notify_all()
+    return value
 
 
 def _library_metadata_snapshot():
-    key = os.path.abspath(db.DB_PATH)
-    with _LIBRARY_META_LOCK:
-        while True:
-            now = time.monotonic()
-            entry = _LIBRARY_META_CACHE.get(key)
-            if entry and now - entry[0] < _LIBRARY_META_TTL:
-                return entry[1]
-            if entry:
-                if key not in _LIBRARY_META_REFRESHING:
-                    _LIBRARY_META_REFRESHING.add(key)
-                    threading.Thread(
-                        target=_refresh_library_metadata, args=(key,), daemon=True,
-                    ).start()
-                return entry[1]
-            if key not in _LIBRARY_META_REFRESHING:
-                _LIBRARY_META_REFRESHING.add(key)
-                break
-            _LIBRARY_META_LOCK.wait()
-
-    try:
-        snapshot = db.library_metadata_snapshot()
-    except Exception:
-        with _LIBRARY_META_LOCK:
-            _LIBRARY_META_REFRESHING.discard(key)
-            _LIBRARY_META_LOCK.notify_all()
-        raise
-    with _LIBRARY_META_LOCK:
-        _LIBRARY_META_CACHE[key] = (time.monotonic(), snapshot)
-        _LIBRARY_META_REFRESHING.discard(key)
-        _LIBRARY_META_LOCK.notify_all()
-    return snapshot
+    """Snapshot BDD des tables de méta bibliothèque, mis en cache 20 s."""
+    return _ttl_cache_get(_LIBRARY_META_CACHE, _LIBRARY_META_LOCK,
+                          _LIBRARY_META_REFRESHING, os.path.abspath(db.DB_PATH),
+                          _LIBRARY_META_TTL, db.library_metadata_snapshot)
 
 
 def _library_flat_cache_key():
+    movie_root, tv_root = _media_roots()
     config = state.config or {}
     return (
         os.path.abspath(db.DB_PATH),
-        os.path.abspath(config.get('_movie_output_path') or config.get('movie_output_path') or ''),
-        os.path.abspath(config.get('_tv_output_path') or config.get('tv_output_path') or ''),
+        os.path.abspath(movie_root),
+        os.path.abspath(tv_root),
         config.get('movie_format', '{n} ({y})'),
         config.get('tv_format', '{n} - {s00e00} - {t}'),
         config.get('series_folder_format', naming.SERIES_FOLDER_DEFAULT),
         bool(config.get('show_s00_specials')),
     )
-
-
-def _refresh_library_flat(key):
-    try:
-        payload = _build_library_flat()
-    except Exception:
-        logger.exception("Library flat cache refresh failed")
-    else:
-        with _LIBRARY_FLAT_LOCK:
-            _LIBRARY_FLAT_CACHE[key] = (time.monotonic(), payload)
-            if len(_LIBRARY_FLAT_CACHE) > 8:
-                oldest = min(_LIBRARY_FLAT_CACHE, key=lambda item: _LIBRARY_FLAT_CACHE[item][0])
-                _LIBRARY_FLAT_CACHE.pop(oldest, None)
-    finally:
-        with _LIBRARY_FLAT_LOCK:
-            _LIBRARY_FLAT_REFRESHING.discard(key)
-            _LIBRARY_FLAT_LOCK.notify_all()
 
 
 def _library_size_index_worker(roots, scan_id):
@@ -137,13 +163,10 @@ def _library_size_index_worker(roots, scan_id):
                                 elif entry.is_file(follow_symlinks=False):
                                     stat = entry.stat(follow_symlinks=False)
                                     path = os.path.abspath(entry.path)
-                                    batch.append({
-                                        'path': path,
-                                        'parent': os.path.dirname(path),
-                                        'size': stat.st_size,
-                                        'mtime': int(stat.st_mtime),
-                                        'is_video': Path(entry.name).suffix.lower() in VIDEO_EXT,
-                                    })
+                                    batch.append(_size_record(
+                                        path, stat.st_size, int(stat.st_mtime),
+                                        Path(entry.name).suffix.lower() in VIDEO_EXT,
+                                    ))
                                     if len(batch) >= 500:
                                         db.library_file_sizes_set(batch, scan_id)
                                         batch.clear()
@@ -186,12 +209,9 @@ def _start_library_size_index():
             return
         _SIZE_INDEX_RUNNING = True
         _SIZE_INDEX_ERROR = None
-    config = state.config or {}
     roots = list(dict.fromkeys(
-        os.path.abspath(path) for path in (
-            config.get('_movie_output_path') or config.get('movie_output_path'),
-            config.get('_tv_output_path') or config.get('tv_output_path'),
-        ) if path and os.path.isdir(path)
+        os.path.abspath(path) for path in _media_roots()
+        if path and os.path.isdir(path)
     ))
     scan_id = int(time.time() * 1_000_000)
     threading.Thread(
@@ -230,21 +250,31 @@ def api_library_size_range():
 @bp.route('/api/library/tvdb-link/<int:tvdb_id>')
 @login_required
 def api_library_tvdb_link(tvdb_id):
-    """Résout le slug web canonique TVDB au moment du clic."""
+    """Résout le slug web canonique TVDB au moment du clic (série ou film).
+
+    kind=movie bascule sur les détails film et l'URL thetvdb.com/movies/<slug> ;
+    le cache séries distingue les deux namespaces par un préfixe m pour les ids
+    de films (les ids séries et films TVDB sont deux numérotations distinctes).
+    """
+    is_movie = (request.args.get('kind') or 'series').lower() == 'movie'
+    cache_key = f'm{tvdb_id}' if is_movie else str(tvdb_id)
+    base = 'movies' if is_movie else 'series'
     try:
-        cached = db.series_meta_get(str(tvdb_id))
+        cached = db.series_meta_get(cache_key)
         cached_data = (cached or {}).get('data') or {}
         cached_slug = cached_data.get('tvdb_slug') or cached_data.get('slug')
         if cached_slug:
-            return redirect(f'https://www.thetvdb.com/series/{cached_slug}')
-        details = state.api_handler.tvdb.get_series_details(tvdb_id) if state.api_handler.tvdb else {}
+            return redirect(f'https://www.thetvdb.com/{base}/{cached_slug}')
+        handler = state.api_handler.tvdb
+        details = (handler.get_movie_details(tvdb_id) if is_movie
+                   else handler.get_series_details(tvdb_id)) if handler else {}
         slug = (details or {}).get('tvdb_slug') or (details or {}).get('slug')
         if slug:
             imdb = (details.get('imdbid') or details.get('imdb') or '').strip()
-            db.series_meta_set(str(tvdb_id), imdb, details)
-            return redirect(f'https://www.thetvdb.com/series/{slug}')
+            db.series_meta_set(cache_key, imdb, details)
+            return redirect(f'https://www.thetvdb.com/{base}/{slug}')
     except Exception as e:
-        logger.warning(f'TVDB web link resolution failed for {tvdb_id}: {e}')
+        logger.warning(f'TVDB web link resolution failed for {cache_key}: {e}')
     return jsonify({'error': 'Slug TVDB indisponible'}), 503
 
 
@@ -266,7 +296,7 @@ def api_library_tvdb_orders(tvdb_id):
         series_path = request_data.get('path') or request.args.get('path', '')
         recommended_order = None
         if series_path:
-            tv_root = os.path.abspath(state.config.get('_tv_output_path') or state.config.get('tv_output_path') or '')
+            tv_root = os.path.abspath(_media_roots()[1])
             abs_series_path = os.path.abspath(series_path)
             try:
                 path_is_in_tv_root = os.path.commonpath([tv_root, abs_series_path]) == tv_root
@@ -334,19 +364,15 @@ def _ep_title_from_file(filename):
     return m.group(1).strip() if m else ''
 
 
-@bp.route('/api/library/missing')
-@login_required
-def api_library_missing():
-    path = request.args.get('path', '').strip()
-    if not path or not os.path.isdir(path):
-        return jsonify({'error': 'Dossier introuvable'}), 404
-    tv_root = os.path.abspath(state.config.get('_tv_output_path') or state.config.get('tv_output_path') or '')
-    if not os.path.abspath(path).startswith(tv_root):
-        return jsonify({'error': 'Non autorisé hors du dossier TV'}), 403
+def _missing_for_path(path):
+    """Corps de /api/library/missing pour un dossier série donné : liste TVDB
+    lue depuis le cache (mémoire puis BDD), présents du dossier scannés sur le
+    partage. Réutilisé par la route unitaire et par le lot (missing-batch)."""
     name = os.path.basename(path.rstrip('/\\'))
-    m = re.search(r'\[tvdbid-([0-9]+)\]', name, re.I)
+    m = _TVDBID_RE.search(name)
     if not m:
-        return jsonify({'series_id': '', 'count': 0, 'missing': []})
+        return {'series_id': '', 'available': True, 'count': 0,
+                'missing_count': 0, 'upcoming_count': 0, 'missing': [], 'upcoming': []}
     series_id = m.group(1)
     # Non bloquant : la liste TVDB est lue depuis le cache (mémoire puis BDD).
     # Si le cache est vide (premier affichage, parsing pas encore passé), la
@@ -370,7 +396,7 @@ def api_library_missing():
         (upcoming if library.episode_is_upcoming(e) else missing).append(e)
     missing.sort(key=lambda x: (x['s'], x['e']))
     upcoming.sort(key=lambda x: (x['s'], x['e']))
-    return jsonify({
+    return {
         'series_id': series_id,
         'available': bool(episodes),
         'count': len(missing),
@@ -379,10 +405,41 @@ def api_library_missing():
         'missing': [{'s': e['s'], 'e': e['e'], 'label': f"S{int(e['s']):02d}E{int(e['e']):02d}",
                  'title': e.get('title', ''), 'airdate': e.get('airdate', '')} for e in missing],
         'upcoming': [{'s': e['s'], 'e': e['e'], 'label': f"S{int(e['s']):02d}E{int(e['e']):02d}", 'title': e['title'], 'airdate': e.get('airdate', '')} for e in upcoming],
-    })
+    }
 
 
-def _meta_ctx(fast_scan, lib_type, movie_fmt, tv_fmt):
+@bp.route('/api/library/missing')
+@login_required
+def api_library_missing():
+    path = request.args.get('path', '').strip()
+    if not path or not os.path.isdir(path):
+        return jsonify({'error': 'Dossier introuvable'}), 404
+    tv_root = os.path.abspath(_media_roots()[1])
+    if not os.path.abspath(path).startswith(tv_root):
+        return jsonify({'error': 'Non autorisé hors du dossier TV'}), 403
+    return jsonify(_missing_for_path(path))
+
+
+@bp.route('/api/library/missing-batch', methods=['POST'])
+@login_required
+def api_library_missing_batch():
+    """Compte manquants/à venir de toutes les séries d'un coup : le filtre
+    « Manquants » de l'arbre reçoit les compteurs en une requête au lieu de 194
+    fetches unitaires bridés par les connexions HTTP du navigateur."""
+    data = request.get_json(silent=True) or {}
+    paths = [str(p).strip() for p in (data.get('paths') or []) if str(p).strip()]
+    tv_root = os.path.abspath(_media_roots()[1])
+    ok = [p for p in paths if os.path.isdir(p) and os.path.abspath(p).startswith(tv_root)]
+    out = {}
+    if ok:
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            futs = {ex.submit(_missing_for_path, p): p for p in ok}
+            for fut in as_completed(futs):
+                out[futs[fut]] = fut.result()
+    return jsonify(out)
+
+
+def _meta_ctx(fast_scan, lib_type):
     """Contexte de méta d'un rendu bibliothèque : caches BDD uniquement
     (search cache, OMDb, series_meta). Réutilisé par l'arborescence
     (api_library) et la liste plate (api_library/flat)."""
@@ -468,13 +525,6 @@ def _meta_ctx(fast_scan, lib_type, movie_fmt, tv_fmt):
         _req_series_enrich_queued.add(tvdb_id)
         threading.Thread(target=omdb.ensure_series_omdb, args=(tvdb_id, title, year), daemon=True).start()
 
-    _req_size_mem = {}
-
-    def _req_folder_size(p):
-        if p not in _req_size_mem:
-            _req_size_mem[p] = library.folder_size_direct(p) if fast_scan else library.folder_size(p, recursive=False)
-        return _req_size_mem[p]
-
     def _apply_omdb(meta, imdb_id, title=None, year=None, is_series=False, live=True):
         if not imdb_id:
             return meta
@@ -553,7 +603,7 @@ def _meta_ctx(fast_scan, lib_type, movie_fmt, tv_fmt):
         m = re.search(r'\[tmdb(?:id)?-([0-9]+)\]', name, re.I)
         if m:
             ids.append(('tmdb', m.group(1).lower()))
-        m = re.search(r'\[tvdbid-([0-9]+)\]', name, re.I)
+        m = _TVDBID_RE.search(name)
         if m:
             ids.append(('tvdb', m.group(1).lower()))
         return ids
@@ -563,7 +613,7 @@ def _meta_ctx(fast_scan, lib_type, movie_fmt, tv_fmt):
         portant un [tvdbid-XXX] et renvoie cet ID (ou None)."""
         d = os.path.dirname(path)
         for _ in range(4):
-            m = re.search(r'\[tvdbid-([0-9]+)\]', os.path.basename(d), re.I)
+            m = _TVDBID_RE.search(os.path.basename(d))
             if m:
                 return m.group(1).lower()
             parent = os.path.dirname(d)
@@ -600,6 +650,11 @@ def _meta_ctx(fast_scan, lib_type, movie_fmt, tv_fmt):
                 return cache_meta(cached)
         return None
 
+    def _series_meta_data(tvdb_id):
+        """Data JSON d'une série depuis series_meta ('' absent)."""
+        cached = db.series_meta_get(str(tvdb_id).strip().lower())
+        return ((cached or {}).get('data')) or {}
+
     def series_poster(tvdb_id):
         """Poster + titre d'une série depuis les caches (0 requête API).
         Ordre : cache de recherche (id_index) puis cache OMDb (via l'ID IMDb
@@ -607,8 +662,7 @@ def _meta_ctx(fast_scan, lib_type, movie_fmt, tv_fmt):
         tvdb_id = str(tvdb_id or '').strip().lower()
         if not tvdb_id:
             return None, None
-        series_cache = db.series_meta_get(tvdb_id)
-        series_data = (series_cache or {}).get('data') or {}
+        series_data = _series_meta_data(tvdb_id)
         poster = series_data.get('poster') or ''
         if poster and poster != 'N/A':
             return poster, series_data.get('title', '')
@@ -651,13 +705,11 @@ def _meta_ctx(fast_scan, lib_type, movie_fmt, tv_fmt):
         return None
 
     def series_slug(tvdb_id):
-        cached = db.series_meta_get(str(tvdb_id).strip().lower())
-        data = (cached or {}).get('data') or {}
+        data = _series_meta_data(tvdb_id)
         return data.get('tvdb_slug') or data.get('slug') or ''
 
     def series_meta_cached(tvdb_id):
-        cached = db.series_meta_get(str(tvdb_id).strip().lower())
-        data = (cached or {}).get('data') or {}
+        data = _series_meta_data(tvdb_id)
         return data if data.get('id') or data.get('tvdbid') else None
 
     # Affiche l'info extraite du nom seul (sans API ni cache) :
@@ -682,7 +734,7 @@ def _meta_ctx(fast_scan, lib_type, movie_fmt, tv_fmt):
                 meta['tvdb'] = val
         return _apply_omdb(meta, meta['imdb'], live=False)
 
-    def folder_meta(name):
+    def folder_meta(name, keep_runtime=False):
         best = None
         cands = _folder_prefix_idx.get(name[:24])
         for base in cands if cands else basename_map:
@@ -693,7 +745,7 @@ def _meta_ctx(fast_scan, lib_type, movie_fmt, tv_fmt):
         meta = cache_meta(best, name)
         meta = meta or id_meta(name) or name_meta(name)
         if lib_type == 'tv':
-            m2 = re.search(r'\[tvdbid-([0-9]+)\]', name, re.I)
+            m2 = _TVDBID_RE.search(name)
             if m2:
                 details = series_meta_cached(m2.group(1))
                 if details:
@@ -713,9 +765,13 @@ def _meta_ctx(fast_scan, lib_type, movie_fmt, tv_fmt):
                     meta = meta or {'tvdb': m2.group(1)}
                     meta['tvdb_slug'] = slug
             if meta:
-                # Pour un dossier de série : pas de durée (elle n'apparaît que sur les fichiers/épisodes).
-                meta.pop('runtime', None)
-                meta.pop('episode_runtime', None)
+                # Pour un dossier de série en vue arbre : pas de durée (elle
+                # n'apparaît que sur les fichiers/épisodes). La vue grille/plat
+                # la garde (keep_runtime) : durée moyenne d'épisode OMDb dans le
+                # head de la popin et les cartes.
+                if not keep_runtime:
+                    meta.pop('runtime', None)
+                    meta.pop('episode_runtime', None)
                 # Le nom de dossier ne porte que l'ID TVDB : on complète l'ID IMDb
                 # (cache BDD, sinon 1 requête TVDB) pour déclencher l'enrichissement
                 # OMDb (note, date, genres, certification, poster) côté frontend.
@@ -816,6 +872,8 @@ def _meta_ctx(fast_scan, lib_type, movie_fmt, tv_fmt):
         'folder_meta': folder_meta,
         'file_meta': file_meta,
         'series_poster_meta': series_poster_meta,
+        'series_meta_cached': series_meta_cached,
+        'apply_omdb': _apply_omdb,
         'enqueue_series_omdb': _req_enqueue_series_omdb,
         'series_imdb_map': series_imdb_map,
     }
@@ -835,8 +893,7 @@ def api_library():
     if not path:
         _start_library_size_index()
         roots = []
-        for lib_type, cfg_key in [('movie', '_movie_output_path'), ('tv', '_tv_output_path')]:
-            lib_path = state.config.get(cfg_key) or state.config.get(cfg_key.lstrip('_'))
+        for lib_type, lib_path in zip(('movie', 'tv'), _media_roots()):
             if lib_path and os.path.isdir(lib_path):
                 # basename() renvoie '' pour un chemin en « \\serveur\partage\ » :
                 # on revient en arrière jusqu'au premier segment non vide pour
@@ -857,8 +914,7 @@ def api_library():
     if not os.path.isdir(path):
         return jsonify({'error': 'Dossier introuvable'}), 404
 
-    movie_root = os.path.abspath(state.config.get('_movie_output_path') or state.config.get('movie_output_path') or '')
-    tv_root    = os.path.abspath(state.config.get('_tv_output_path')    or state.config.get('tv_output_path')    or '')
+    movie_root, tv_root = (os.path.abspath(p) for p in _media_roots())
     abs_path   = os.path.abspath(path)
     if abs_path.startswith(movie_root):
         lib_type = 'movie'
@@ -867,19 +923,20 @@ def api_library():
     else:
         lib_type = library_type or 'movie'
 
-    movie_fmt = state.config.get('movie_format', '{n} ({y})')
-    tv_fmt    = state.config.get('tv_format',    '{n} - {s00e00} - {t}')
     # Niveau série = enfants directs de la racine TV : ces dossiers se valident
     # contre series_folder_format ; les saisons et fichiers suivent tv_format.
     parent_is_tv_root = lib_type == 'tv' and os.path.normcase(abs_path) == os.path.normcase(tv_root)
-    ctx = _meta_ctx(fast_scan, lib_type, movie_fmt, tv_fmt)
+    ctx = _meta_ctx(fast_scan, lib_type)
     is_valid_name = ctx['is_valid_name']
     name_meta = ctx['name_meta']
     id_meta = ctx['id_meta']
     folder_meta = ctx['folder_meta']
     file_meta = ctx['file_meta']
     series_poster_meta = ctx['series_poster_meta']
+    series_meta_cached = ctx['series_meta_cached']
+    _apply_omdb = ctx['apply_omdb']
     _req_enqueue_series_omdb = ctx['enqueue_series_omdb']
+    series_imdb_map = ctx['series_imdb_map']
 
     _req_size_mem = {}
 
@@ -952,7 +1009,7 @@ def api_library():
                                       series_level=parent_is_tv_root)
             ep_present = ep_total = ep_upcoming = None
             if lib_type == 'tv' and not fast_scan:
-                mep = re.search(r'\[tvdbid-([0-9]+)\]', entry.name, re.I)
+                mep = _TVDBID_RE.search(entry.name)
                 if mep:
                     # Compteur d'épisodes « présents / total TVDB » (S00 inclus
                     # uniquement si l'option show_s00_specials est activée).
@@ -962,13 +1019,30 @@ def api_library():
             if fast_scan:
                 meta = name_meta(entry.name) or id_meta(entry.name)
                 # Dossier série en scan rapide : folder_meta() est trop coûteuse,
-                # on se contente du poster/titre de la série depuis les caches.
+                # mais les champs TVDB en cache BDD (genres, certification, date…)
+                # coûtent 0 requête API — on les fusionne pour que les filtres
+                # (genres, note, date) aient des données dès le premier rendu.
                 if lib_type == 'tv':
-                    mser = re.search(r'\[tvdbid-([0-9]+)\]', entry.name, re.I)
+                    mser = _TVDBID_RE.search(entry.name)
                     if mser:
                         smeta = series_poster_meta(mser.group(1))
                         if smeta:
                             meta = {**(meta or {}), **smeta}
+                        details = series_meta_cached(mser.group(1))
+                        if details:
+                            meta = meta or {'tvdb': mser.group(1)}
+                            for key in ('title', 'year', 'genres', 'certification', 'date', 'tvdb_slug'):
+                                if details.get(key):
+                                    meta[key] = details[key]
+                        # Compléter l'ID IMDb depuis le cache BDD puis appliquer
+                        # l'OMDb en cache (note, date) — 0 requête API, comme le
+                        # scan lent qui ne fait que sauter _req_resolve_imdb.
+                        if meta and not meta.get('imdb'):
+                            tvdb_id = str((meta.get('tvdb') or mser.group(1))).strip().lower()
+                            imdb = series_imdb_map.get(tvdb_id)
+                            if imdb:
+                                meta['imdb'] = imdb
+                                _apply_omdb(meta, imdb, live=False)
                         # Même enrichissement OMDb global en fond que le scan lent :
                         # la note/infos du dossier apparaissent au F5 suivant.
                         _req_enqueue_series_omdb(mser.group(1), title=(meta or {}).get('title') or entry.name.split(' (')[0].strip())
@@ -1004,7 +1078,8 @@ def api_library():
             ) if mtime else None
             entries.append({'name': entry.name, 'path': entry.path, 'type': lib_type, 'is_dir': False, 'size': size,
                              'valid': valid, 'meta': file_meta(entry.name, dur, entry.path),
-                            'dur_pending': dur is None and duration.is_pending(entry.path)})
+                             'media': mediaprobe.media_for(entry.path, size, mtime) if mtime else {},
+                             'dur_pending': dur is None and duration.is_pending(entry.path)})
     if size_updates:
         db.library_file_sizes_set(size_updates)
     # Mode scan rapide : get_duration() a déjà mis les durées manquantes dans
@@ -1018,11 +1093,8 @@ def _build_library_flat():
     (fichier) et 1 item par série (dossier [tvdbid-…]).
     Caches BDD uniquement (search cache, OMDb, series_meta) : 0 requête API
     externe, la note/poster manquants arrivent ensuite via l'enrichissement."""
-    movie_root = os.path.abspath(state.config.get('_movie_output_path') or state.config.get('movie_output_path') or '')
-    tv_root = os.path.abspath(state.config.get('_tv_output_path') or state.config.get('tv_output_path') or '')
+    movie_root, tv_root = (os.path.abspath(p) for p in _media_roots())
     _start_library_size_index()
-    movie_fmt = state.config.get('movie_format', '{n} ({y})')
-    tv_fmt = state.config.get('tv_format', '{n} - {s00e00} - {t}')
     show_s00 = bool(state.config.get('show_s00_specials'))
 
     items = []
@@ -1030,23 +1102,51 @@ def _build_library_flat():
     incomplete = []
     # lib_type='tv' : requis par folder_meta (dossiers série) ; file_meta et
     # is_valid_name sont indépendants du type.
-    ctx = _meta_ctx(fast_scan=False, lib_type='tv', movie_fmt=movie_fmt, tv_fmt=tv_fmt)
+    ctx = _meta_ctx(False, 'tv')
 
-    def _add(path, typ, name, meta, valid, size=0, ep_present=None, ep_total=None, ep_upcoming=None):
+    def _scandir_sorted(root):
+        try:
+            return sorted(os.scandir(root), key=lambda e: e.name.lower())
+        except (PermissionError, OSError):
+            incomplete.append(root)
+            return None
+
+    def _add(path, typ, name, meta, valid, size=0, ep_present=None, ep_total=None, ep_upcoming=None, media=None):
         key = (path, typ)
         if key in seen:
             return
         seen.add(key)
         items.append({'type': typ, 'name': name, 'path': path, 'valid': valid, 'size': size,
-                      'meta': meta, 'ep_present': ep_present, 'ep_total': ep_total, 'ep_upcoming': ep_upcoming})
+                      'meta': meta, 'ep_present': ep_present, 'ep_total': ep_total, 'ep_upcoming': ep_upcoming,
+                      'media': media or {}})
+
+    def _first_video_file(root, depth=0, max_depth=3):
+        """Premier fichier vidéo (tri par nom) d'un dossier série : (path, size,
+        mtime) ou None. Sert à la sonde média du head de la popin."""
+        try:
+            with os.scandir(root) as entries:
+                sorted_entries = sorted(entries, key=lambda e: e.name.lower())
+        except OSError:
+            return None
+        for e in sorted_entries:
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    if depth < max_depth:
+                        found = _first_video_file(e.path, depth + 1, max_depth)
+                        if found:
+                            return found
+                elif e.is_file(follow_symlinks=False) and Path(e.name).suffix.lower() in VIDEO_EXT:
+                    st = e.stat(follow_symlinks=False)
+                    return (e.path, st.st_size, int(st.st_mtime))
+            except OSError:
+                continue
+        return None
 
     def _walk_files(root, depth=0, max_depth=3):
         if depth > max_depth:
             return
-        try:
-            entries = sorted(os.scandir(root), key=lambda e: e.name.lower())
-        except (PermissionError, OSError):
-            incomplete.append(root)
+        entries = _scandir_sorted(root)
+        if entries is None:
             return
         media_entries = [
             entry for entry in entries
@@ -1063,21 +1163,20 @@ def _build_library_flat():
                     cached = cached_sizes.get(abs_path)
                     if cached:
                         size = cached['size']
+                        mtime = cached['mtime']
                     else:
                         try:
                             stat = e.stat(follow_symlinks=False)
                             size = stat.st_size
-                            size_updates.append({
-                                'path': abs_path,
-                                'parent': os.path.dirname(abs_path),
-                                'size': size,
-                                'mtime': int(stat.st_mtime),
-                                'is_video': True,
-                            })
+                            mtime = int(stat.st_mtime)
+                            size_updates.append(_size_record(
+                                abs_path, size, int(stat.st_mtime), True))
                         except OSError:
                             size = 0
+                            mtime = 0
                     meta = ctx['file_meta'](e.name, None, e.path)
-                    _add(e.path, 'movie', e.name, meta, ctx['is_valid_name'](e.name, 'movie'), size)
+                    _add(e.path, 'movie', e.name, meta, ctx['is_valid_name'](e.name, 'movie'), size,
+                         media=mediaprobe.media_for(e.path, size, mtime) if mtime else {})
             except OSError:
                 incomplete.append(e.path)
                 continue
@@ -1087,18 +1186,16 @@ def _build_library_flat():
     def _walk_series(root, depth=0, max_depth=3):
         if depth > max_depth:
             return
-        try:
-            entries = sorted(os.scandir(root), key=lambda e: e.name.lower())
-        except (PermissionError, OSError):
-            incomplete.append(root)
+        entries = _scandir_sorted(root)
+        if entries is None:
             return
         for e in entries:
             try:
                 if not e.is_dir(follow_symlinks=False):
                     continue
-                m = re.search(r'\[tvdbid-([0-9]+)\]', e.name, re.I)
+                m = _TVDBID_RE.search(e.name)
                 if m:
-                    meta = ctx['folder_meta'](e.name)
+                    meta = ctx['folder_meta'](e.name, keep_runtime=True)
                     if not meta:
                         meta = {'tvdb': m.group(1)}
                     ep_present = ep_total = ep_upcoming = None
@@ -1112,7 +1209,14 @@ def _build_library_flat():
                     except Exception:
                         pass
                     valid_dir = ctx['is_valid_name'](e.name, 'tv', is_dir=True, series_level=True)
-                    _add(e.path, 'series', e.name, meta, valid_dir, size, ep_present, ep_total, ep_upcoming)
+                    # Sonde média du premier fichier vidéo du dossier (cache BDD,
+                    # probe en-têtes seule) : affichée dans le head de la popin.
+                    media = None
+                    first = _first_video_file(e.path)
+                    if first:
+                        media = mediaprobe.media_for(first[0], first[1], first[2])
+                    _add(e.path, 'series', e.name, meta, valid_dir, size, ep_present, ep_total, ep_upcoming,
+                         media=media)
                 else:
                     _walk_series(e.path, depth + 1, max_depth)
             except OSError:
@@ -1133,69 +1237,69 @@ def _build_library_flat():
 @login_required
 def api_library_flat():
     key = _library_flat_cache_key()
-    with _LIBRARY_FLAT_LOCK:
-        while True:
-            entry = _LIBRARY_FLAT_CACHE.get(key)
-            if entry and time.monotonic() - entry[0] < _LIBRARY_FLAT_TTL:
-                return jsonify(entry[1])
-            if entry:
-                if key not in _LIBRARY_FLAT_REFRESHING:
-                    _LIBRARY_FLAT_REFRESHING.add(key)
-                    threading.Thread(target=_refresh_library_flat, args=(key,), daemon=True).start()
-                return jsonify(entry[1])
-            if key not in _LIBRARY_FLAT_REFRESHING:
-                _LIBRARY_FLAT_REFRESHING.add(key)
-                break
-            _LIBRARY_FLAT_LOCK.wait()
-
     try:
-        payload = _build_library_flat()
+        payload = _ttl_cache_get(_LIBRARY_FLAT_CACHE, _LIBRARY_FLAT_LOCK,
+                                 _LIBRARY_FLAT_REFRESHING, key, _LIBRARY_FLAT_TTL,
+                                 _build_library_flat, maxsize=8)
     except Exception:
-        with _LIBRARY_FLAT_LOCK:
-            _LIBRARY_FLAT_REFRESHING.discard(key)
-            _LIBRARY_FLAT_LOCK.notify_all()
         logger.exception("Library flat initial load failed")
         return jsonify({'error': 'Bibliothèque indisponible'}), 503
-    with _LIBRARY_FLAT_LOCK:
-        _LIBRARY_FLAT_CACHE[key] = (time.monotonic(), payload)
-        _LIBRARY_FLAT_REFRESHING.discard(key)
-        _LIBRARY_FLAT_LOCK.notify_all()
-        if len(_LIBRARY_FLAT_CACHE) > 8:
-            oldest = min(_LIBRARY_FLAT_CACHE, key=lambda item: _LIBRARY_FLAT_CACHE[item][0])
-            _LIBRARY_FLAT_CACHE.pop(oldest, None)
     return jsonify(payload)
 
 
-@bp.route('/api/library/series/<tvdb_id>')
-@login_required
-def api_library_series(tvdb_id):
-    """Détail d'une série pour la vue grille : meta, saisons (posters TVDB,
-    cache 24h) et épisodes avec leur état (présent / manquant / à venir).
-    Les posters de saison font 1 requête TVDB par saison sans image au 1er
-    affichage, puis 0 (cache BDD)."""
-    if not tvdb_id.isdigit():
-        return jsonify({'error': 'id invalide'}), 400
-    show_s00 = bool(state.config.get('show_s00_specials'))
-    tv_root = os.path.abspath(state.config.get('_tv_output_path') or state.config.get('tv_output_path') or '')
-    # Chemine du dossier série : chemin absolu fourni ou recherche [tvdbid-…]
-    path = request.args.get('path', '').strip()
-    if not (path and os.path.isdir(path) and path.lower().startswith(tv_root.lower())):
-        path = ''
-        try:
-            for root, dirs, files in os.walk(tv_root):
-                dirs[:] = [d for d in dirs if not d.startswith('.')]
-                for d in dirs:
-                    if re.search(rf'\[tvdbid-{tvdb_id}\]', d, re.I):
-                        path = os.path.join(root, d)
-                        break
-                if path:
-                    break
-        except OSError:
-            pass
-    if not path:
-        return jsonify({'error': 'Dossier série introuvable'}), 404
+# Fraîcheur du détail de série servi tel quel depuis la BDD ; au-delà, l'ancien
+# détail est servi pendant qu'un thread le reconstruit en arrière-plan.
+_SERIES_DETAIL_TTL = 6 * 3600
+_series_detail_locks = {}
+_series_detail_locks_mu = threading.Lock()
 
-    meta = ((db.series_meta_get(tvdb_id) or {}).get('data')) or {}
+
+def _series_detail_lock(tvdb_id):
+    with _series_detail_locks_mu:
+        return _series_detail_locks.setdefault(str(tvdb_id), threading.Lock())
+
+
+def _find_series_folder(tv_root, tvdb_id):
+    """Chemin absolu du dossier série portant [tvdbid-…] sous tv_root."""
+    try:
+        for root, dirs, files in os.walk(tv_root):
+            dirs[:] = [d for d in dirs if not d.startswith('.')]
+            for d in dirs:
+                if re.search(rf'\[tvdbid-{tvdb_id}\]', d, re.I):
+                    return os.path.join(root, d)
+    except OSError:
+        pass
+    return ''
+
+
+def _queue_series_detail_rebuild(tvdb_id, path):
+    """Reconstruction en arrière-plan (daemon) du détail d'une série ; une seule
+    reconstruction par série à la fois."""
+    lock = _series_detail_lock(tvdb_id)
+    if lock.locked():
+        return
+
+    def _work():
+        with lock:
+            try:
+                data = _build_series_detail(tvdb_id, path, bool(state.config.get('show_s00_specials')))
+                db.series_detail_set(tvdb_id, path, data)
+            except Exception as e:
+                logger.warning(f"Series detail rebuild error for {tvdb_id}: {e}")
+
+    threading.Thread(target=_work, daemon=True).start()
+
+
+def _build_series_detail(tvdb_id, path, show_s00):
+    """Détail complet d'une série : meta, saisons (jacket TVDB avec repli sur la
+    jacket de la série), épisodes avec état et fichiers sondés. Tout est persisté
+    par l'appelant dans series_detail_cache pour un affichage sans latence."""
+    series_row = db.series_meta_get(tvdb_id) or {}
+    meta = series_row.get('data') or {}
+    # imdb de la série (colonne BDD) dans la meta du détail : le warm en a besoin
+    # pour pré-calculer la description, et le front pour la fiche.
+    if not meta.get('imdb') and series_row.get('imdb_id'):
+        meta['imdb'] = series_row['imdb_id']
     episodes = _series_episodes_memo(tvdb_id)
     present = library.present_episodes(path)
     fmap = library.episode_files(path)
@@ -1206,7 +1310,7 @@ def api_library_series(tvdb_id):
         ep_omdb = db.omdb_episode_all()
     except Exception:
         ep_omdb = {}
-    series_imdb = ((db.series_meta_get(tvdb_id) or {}).get('imdb_id')) or ''
+    series_imdb = series_row.get('imdb_id') or ''
     year = (meta.get('year') or str(meta.get('date') or '')[:4] or '')
 
     def _ep_omdb(s, ep):
@@ -1231,6 +1335,11 @@ def api_library_series(tvdb_id):
             ep_state = 'missing'
         ed = _ep_omdb(int(s), int(ep))
         files = fmap.get((s, ep), [])
+        for f in files:
+            if 'media' not in f:
+                # media_for lit le cache BDD media_probe_cache ; la sonde binaire
+                # n'est faite qu'une fois par fichier, puis persistée.
+                f['media'] = mediaprobe.media_for(f['path'], f.get('size', 0), f.get('mtime', 0))
         # Titre TVDB = langue originale (ex. japonais) : pour les épisodes
         # présents on préfère le titre du fichier local ({t:en}), plus lisible.
         ep_title = e.get('title', '')
@@ -1247,40 +1356,210 @@ def api_library_series(tvdb_id):
     for eps in by_season.values():
         eps.sort(key=lambda x: x['e'])
 
+    def _season(num, poster, year_, eps):
+        return {
+            'number': num, 'poster': poster, 'year': year_,
+            'total': len(eps),
+            'present': sum(1 for x in eps if x['state'] == 'present'),
+            'missing': sum(1 for x in eps if x['state'] == 'missing'),
+            'upcoming': sum(1 for x in eps if x['state'] == 'upcoming'),
+            'episodes': eps,
+        }
+
+    # Jacket de saison : image TVDB de la saison, sinon repli sur la jacket de
+    # la série (certaines séries n'ont pas d'image par saison sur TVDB).
+    series_poster = meta.get('poster') if meta.get('poster') not in (None, 'N/A') else ''
     out_seasons = []
     for sd in seasons:
         num = sd.get('number')
         eps = by_season.get(num, [])
         if not eps:
             continue
-        out_seasons.append({
-            'number': num, 'poster': sd.get('poster', ''), 'year': sd.get('year', ''),
-            'total': len(eps),
-            'present': sum(1 for x in eps if x['state'] == 'present'),
-            'missing': sum(1 for x in eps if x['state'] == 'missing'),
-            'upcoming': sum(1 for x in eps if x['state'] == 'upcoming'),
-            'episodes': eps,
-        })
+        poster = sd.get('poster') or series_poster
+        out_seasons.append(_season(num, poster, sd.get('year', ''), eps))
     # Saisons présentes sur disque mais absentes de TVDB (spéciaux S00…)
     known = {s['number'] for s in out_seasons}
     for num in sorted(by_season):
         if num in known:
             continue
-        eps = by_season[num]
-        out_seasons.append({
-            'number': num, 'poster': '', 'year': '',
-            'total': len(eps),
-            'present': sum(1 for x in eps if x['state'] == 'present'),
-            'missing': sum(1 for x in eps if x['state'] == 'missing'),
-            'upcoming': sum(1 for x in eps if x['state'] == 'upcoming'),
-            'episodes': eps,
-        })
+        out_seasons.append(_season(num, series_poster, '', by_season[num]))
     out_seasons.sort(key=lambda s: s['number'])
 
-    return jsonify({
+    return {
         'tvdb_id': tvdb_id, 'meta': meta,
         'episodes_available': bool(episodes),
         'seasons': out_seasons,
+    }
+
+
+@bp.route('/api/library/series/<tvdb_id>')
+@login_required
+def api_library_series(tvdb_id):
+    """Détail d'une série pour la vue grille : meta, saisons (jackets) et
+    épisodes avec leur état. Servit depuis series_detail_cache (BDD) pour une
+    affichage instantané ; reconstruction en arrière-plan si périmé."""
+    if not tvdb_id.isdigit():
+        return jsonify({'error': 'id invalide'}), 400
+    show_s00 = bool(state.config.get('show_s00_specials'))
+    tv_root = os.path.abspath(_media_roots()[1])
+    # Chemine du dossier série : chemin absolu fourni ou recherche [tvdbid-…]
+    path = request.args.get('path', '').strip()
+    if not (path and os.path.isdir(path) and path.lower().startswith(tv_root.lower())):
+        path = _find_series_folder(tv_root, tvdb_id)
+    if not path:
+        return jsonify({'error': 'Dossier série introuvable'}), 404
+
+    cached = db.series_detail_get(tvdb_id)
+    if cached and cached['folder'] == path:
+        if time.time() - cached['loaded_at'] < _SERIES_DETAIL_TTL:
+            return jsonify(cached['data'])
+        _queue_series_detail_rebuild(tvdb_id, path)
+        return jsonify(cached['data'])
+
+    lock = _series_detail_lock(tvdb_id)
+    with lock:
+        data = _build_series_detail(tvdb_id, path, show_s00)
+    db.series_detail_set(tvdb_id, path, data)
+    return jsonify(data)
+
+
+@bp.route('/api/library/warm-series', methods=['POST'])
+@login_required
+def api_library_warm_series():
+    """Pré-calcule en arrière-plan le détail des séries listées (jackets,
+    épisodes, probes média) pour que le premier affichage soit instantané.
+    N'empile que les séries absentes ou périmées ; répond immédiatement."""
+    d = request.json or {}
+    ids = [str(x).strip() for x in (d.get('ids') or []) if str(x).strip().isdigit()]
+    lang = re.fullmatch(r'[a-z]{2}', (d.get('lang') or '').strip().lower())
+    lang = lang.group(0) if lang else 'en'
+    tv_root = os.path.abspath(_media_roots()[1])
+    stale = []
+    for tid in ids:
+        cached = db.series_detail_get(tid)
+        path = cached['folder'] if cached else _find_series_folder(tv_root, tid)
+        if not path:
+            continue
+        if cached and cached['folder'] == path and time.time() - cached['loaded_at'] < _SERIES_DETAIL_TTL:
+            continue
+        stale.append((tid, path))
+    if not stale:
+        return jsonify({'queued': []})
+
+    def _work():
+        # Séquentiel : une série à la fois pour ne pas essorer TVDB/le disque.
+        for tid, path in stale:
+            lock = _series_detail_lock(tid)
+            if lock.locked():
+                continue
+            with lock:
+                try:
+                    data = _build_series_detail(tid, path, bool(state.config.get('show_s00_specials')))
+                    db.series_detail_set(tid, path, data)
+                    # Description pré-calculée au même moment opportun : cache
+                    # OMDb seul (aucun fetch live), repli TVDB si langue ≠ en.
+                    imdb = str((data.get('meta') or {}).get('imdb') or '').lower()
+                    if imdb:
+                        _story_for(imdb, tid, lang, 'series', live=False)
+                except Exception as e:
+                    logger.warning(f"Series warm error for {tid}: {e}")
+
+    threading.Thread(target=_work, daemon=True).start()
+    return jsonify({'queued': [tid for tid, _ in stale]})
+
+
+# Mémo processus des overviews TVDB traduits {(tvdb, lang): overview} : une
+# requête TVDB par titre et par langue, jamais répétée dans la même session.
+_TVDB_OVERVIEW_MEM = {}
+
+
+def _story_for(imdb, tvdb_id, lang, kind, live=True):
+    """Description d'un film/une série dans la langue demandée, persistée dans
+    `story_cache` (clé « tvdb|imdb : langue ») : hit BDD = zéro requête ; miss =
+    chaîne OMDb (cache puis fetch live) avec repli overview TVDB traduit, puis
+    écriture en base. Une seule requête TVDB par titre et par langue, à vie."""
+    skey = f"{tvdb_id or imdb}:{lang}"
+    cached = db.story_get(skey)
+    if cached is not None:
+        return cached
+    data = db.omdb_get(imdb)
+    if live and data is not None and (data.get('_lang') or 'en') != lang:
+        data = omdb.fetch_omdb_single(imdb, lang=lang, force=True)
+    elif live and data is None:
+        data = omdb.fetch_omdb_single(imdb, lang=lang)
+    plot = ''
+    if data:
+        val = data.get('Plot')
+        plot = val if val and val != 'N/A' else ''
+    source = 'omdb'
+    if lang != 'en' and str(tvdb_id).isdigit():
+        memo_key = (str(tvdb_id), lang)
+        if memo_key not in _TVDB_OVERVIEW_MEM:
+            _TVDB_OVERVIEW_MEM[memo_key] = _fetch_tvdb_overview(str(tvdb_id), lang, kind)
+        if _TVDB_OVERVIEW_MEM[memo_key]:
+            plot = _TVDB_OVERVIEW_MEM[memo_key]
+            source = 'tvdb'
+    if plot:
+        db.story_set(skey, plot, source)
+    return plot
+
+
+def _fetch_tvdb_overview(tvdb_id, lang, kind):
+    """Overview TVDB traduit pour une langue (repli description quand OMDb ne
+    traduit pas) ; '' si la traduction n'existe pas."""
+    handler = getattr(state.api_handler, 'tvdb', None)
+    if not handler:
+        return ''
+    from ..naming import _LANG_MAP
+    code = _LANG_MAP.get(lang, lang)
+    method = (handler.client.get_series_translation if kind == 'series'
+              else handler.client.get_movie_translation)
+    try:
+        res = method(int(tvdb_id), code)
+    except Exception:
+        return ''
+    if not res:
+        return ''
+    ov = getattr(res, 'overview', None)
+    if ov is None and isinstance(res, dict):
+        ov = res.get('overview')
+    return str(ov or '')
+
+
+@bp.route('/api/library/movie/<imdb_id>')
+@login_required
+def api_library_movie(imdb_id):
+    """Fiche film pour la popin de la grille : histoire + casting depuis OMDb.
+    Cache BDD `omdb_cache` ; fetch à la demande si absent (une seule requête
+    OMDb par film, puis served depuis la BDD)."""
+    imdb = imdb_id.strip().lower()
+    if not re.fullmatch(r'tt\d+', imdb):
+        return jsonify({'error': 'id invalide'}), 400
+    # Langue du site (query ?lang=fr) : OMDb traduit plot/casting quand il le
+    # peut ; cache tracé par langue (_lang) pour refetcher au changement.
+    lang = re.fullmatch(r'[a-z]{2}', (request.args.get('lang') or '').strip().lower())
+    lang = lang.group(0) if lang else 'en'
+    tvdb_id = (request.args.get('tvdb') or '').strip()
+    kind = request.args.get('type') or 'movie'
+    plot = _story_for(imdb, tvdb_id, lang, kind, live=True)
+    data = db.omdb_get(imdb)
+    if data is None or (data.get('_lang') or 'en') != lang:
+        data = omdb.fetch_omdb_single(imdb, lang=lang, force=data is not None)
+    data = data or {}
+
+    def _clean(key):
+        val = data.get(key)
+        return val if val and val != 'N/A' else ''
+
+    actors = [a.strip() for a in _clean('Actors').split(',') if a.strip()]
+    return jsonify({
+        'imdb': imdb,
+        'plot': plot,
+        'actors': actors,
+        'director': _clean('Director'),
+        'runtime': _clean('Runtime'),
+        'genre': _clean('Genre'),
+        'year': _clean('Year'),
     })
 
 
@@ -1315,19 +1594,25 @@ def api_library_enrich():
             seen.add(s)
             clean.append(s)
     results = {}
+
+    def _omdb_result(od, extra=None):
+        out = dict(extra or {})
+        out.update({
+            'rating': od.get('imdbRating') or '',
+            'date': omdb.omdb_date(od.get('Released') or ''),
+            'genres': od.get('Genre') or '',
+            'certification': od.get('Rated') or '',
+            'runtime': od.get('Runtime') or '',
+            'poster': od.get('Poster') or '',
+        })
+        return out
+
     for imdb in clean:
         if db.omdb_get(imdb) is not None:
             continue
         od = omdb.fetch_omdb_single(imdb)
         if od:
-            results[imdb] = {
-                'rating': od.get('imdbRating') or '',
-                'date': omdb.omdb_date(od.get('Released') or ''),
-                'genres': od.get('Genre') or '',
-                'certification': od.get('Rated') or '',
-                'runtime': od.get('Runtime') or '',
-                'poster': od.get('Poster') or '',
-            }
+            results[imdb] = _omdb_result(od)
     # Dossiers séries : résolution TVDB → IMDb (1 requête TVDB par série, mise en cache)
     # puis enrichissement OMDb de la série.
     for x in d.get('tvdb_ids') or []:
@@ -1346,16 +1631,10 @@ def api_library_enrich():
                 continue
         else:
             od = db.omdb_get(imdb)
-        results['tvdb:' + tvdb_id] = {
+        results['tvdb:' + tvdb_id] = _omdb_result(od, {
             'imdb': imdb,
             'tvdb_slug': (db.series_meta_get(tvdb_id) or {}).get('data', {}).get('tvdb_slug', ''),
-            'rating': od.get('imdbRating') or '',
-            'date': omdb.omdb_date(od.get('Released') or ''),
-            'genres': od.get('Genre') or '',
-            'certification': od.get('Rated') or '',
-            'runtime': od.get('Runtime') or '',
-            'poster': od.get('Poster') or '',
-        }
+        })
     if clean or (d.get('tvdb_ids') or []):
         logger.info(f"[Enrich] bibliothèque : {len(clean)} film(s) + {len(d.get('tvdb_ids') or [])} série(s) → {len(results)} résultat(s) enrichi(s)")
     return jsonify({'results': results})
@@ -1370,6 +1649,11 @@ def api_library_enrich_episodes():
     Chaque épisode absent du cache OMDb coûte 1 requête OMDb (quota géré)."""
     d = request.json or {}
     results = {}
+
+    def _od_clean(value):
+        value = (value or '').strip()
+        return '' if value == 'N/A' else value
+
     for s in (d.get('series') or [])[:50]:
         tvdb_id = str(s.get('tvdbid') or '').strip().lower()
         imdb = str(s.get('imdb') or '').strip().lower()
@@ -1392,15 +1676,9 @@ def api_library_enrich_episodes():
                 ed = db.omdb_episode_get(ekey)
             if not ed:
                 continue
-            rating = (ed.get('imdbRating') or '').strip()
-            runtime = (ed.get('Runtime') or '').strip()
-            released = (ed.get('Released') or '').strip()
-            if rating in ('N/A', ''):
-                rating = ''
-            if runtime in ('N/A', ''):
-                runtime = ''
-            if released in ('N/A', ''):
-                released = ''
+            rating = _od_clean(ed.get('imdbRating'))
+            runtime = _od_clean(ed.get('Runtime'))
+            released = _od_clean(ed.get('Released'))
             if not (rating or runtime or released):
                 continue
             out[label.upper()] = {
@@ -1424,8 +1702,7 @@ def api_library_rename_folder():
     new_name = d.get('new_name')
     if not folder or not os.path.isdir(folder):
         return jsonify({'success': False, 'message': 'Dossier introuvable'}), 400
-    movie_root = os.path.abspath(state.config.get('_movie_output_path') or state.config.get('movie_output_path') or '')
-    tv_root    = os.path.abspath(state.config.get('_tv_output_path')    or state.config.get('tv_output_path')    or '')
+    movie_root, tv_root = (os.path.abspath(p) for p in _media_roots())
     abs_folder = os.path.abspath(folder)
     if not (abs_folder.startswith(movie_root) or abs_folder.startswith(tv_root)):
         return jsonify({'success': False, 'message': 'Renommage non autorisé hors des dossiers médias'}), 403
@@ -1547,10 +1824,7 @@ def _folder_series_rename(folder, series_title, year, tvdb_id, imdb_id, tmdb_id,
                 except Exception as ex:
                     logger.warning(f"[Rename série] échec {name} → {new_name}: {ex}")
                     continue
-                history_entries.append({'id': str(uuid.uuid4()), 'op': 'rename',
-                                        'date': time.strftime('%Y-%m-%d %H:%M:%S'),
-                                        'from_path': path, 'from_name': name,
-                                        'to_path': dst, 'to_name': new_name})
+                history_entries.append(_rename_history_entry(path, name, dst, new_name))
                 _migrate_file_cache(path, dst)
             renames.append({'from': name, 'to': new_name})
             path, name = dst, new_name
@@ -1560,20 +1834,16 @@ def _folder_series_rename(folder, series_title, year, tvdb_id, imdb_id, tmdb_id,
                                                                    old_name=old_name,
                                                                    dry_run=dry_run):
             if not dry_run:
-                history_entries.append({'id': str(uuid.uuid4()), 'op': 'rename',
-                                        'date': time.strftime('%Y-%m-%d %H:%M:%S'),
-                                        'from_path': old_sub, 'from_name': os.path.basename(old_sub),
-                                        'to_path': new_sub, 'to_name': os.path.basename(new_sub)})
+                history_entries.append(_rename_history_entry(
+                    old_sub, os.path.basename(old_sub), new_sub, os.path.basename(new_sub)))
             renames.append({'from': os.path.basename(old_sub), 'to': os.path.basename(new_sub)})
     # Rattrapage folder-wide : SRT dans d'autres sous-dossiers du dossier série
     # (ex. SRT à la racine, vidéo dans « Season 1/ ») alignés sur le nom final.
     for old_sub, new_sub in library.catchup_subtitles_for_folder(folder, final_videos,
                                                                  dry_run=dry_run):
         if not dry_run:
-            history_entries.append({'id': str(uuid.uuid4()), 'op': 'rename',
-                                    'date': time.strftime('%Y-%m-%d %H:%M:%S'),
-                                    'from_path': old_sub, 'from_name': os.path.basename(old_sub),
-                                    'to_path': new_sub, 'to_name': os.path.basename(new_sub)})
+            history_entries.append(_rename_history_entry(
+                old_sub, os.path.basename(old_sub), new_sub, os.path.basename(new_sub)))
         renames.append({'from': os.path.basename(old_sub), 'to': os.path.basename(new_sub)})
     if not dry_run:
         append_history_batch(history_entries)
@@ -1590,7 +1860,7 @@ def api_library_rename_folder_series():
     folder = d.get('path')
     if not folder or not os.path.isdir(folder):
         return jsonify({'success': False, 'message': 'Dossier introuvable'}), 400
-    tv_root = os.path.abspath(state.config.get('_tv_output_path') or state.config.get('tv_output_path') or '')
+    tv_root = os.path.abspath(_media_roots()[1])
     abs_folder = os.path.abspath(folder)
     if not abs_folder.startswith(tv_root):
         return jsonify({'success': False, 'message': 'Renommage non autorisé hors du dossier TV'}), 403
@@ -1761,8 +2031,7 @@ def api_library_delete_folder():
     if not path or not os.path.isdir(path):
         return jsonify({'success': False, 'message': 'Dossier introuvable'}), 400
     # Safety: only allow deletion inside movie/tv output paths
-    movie_root = os.path.abspath(state.config.get('_movie_output_path') or state.config.get('movie_output_path') or '')
-    tv_root    = os.path.abspath(state.config.get('_tv_output_path')    or state.config.get('tv_output_path')    or '')
+    movie_root, tv_root = (os.path.abspath(p) for p in _media_roots())
     abs_path   = os.path.abspath(path)
     if not (abs_path.startswith(movie_root) or abs_path.startswith(tv_root)):
         return jsonify({'success': False, 'message': 'Suppression non autorisée hors des dossiers médias'}), 403

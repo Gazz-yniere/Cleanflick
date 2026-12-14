@@ -41,7 +41,9 @@ function executeManualSearch() {
     const file = isFolder ? null : allFiles.find(f => f.path === filePath);
     const mediaType = isFolder || isBatch ? 'tv' : (file ? (file.media_type === 'movie' ? 'movie' : 'tv') : 'tv');
     const endpoint = mediaType === 'movie' ? '/api/search/movie' : '/api/search/tv';
-    const payload = { title, force_refresh: true };
+    // browse : la recherche manuelle montre tous les candidats TVDB, sans
+    // filtrage par l'IMDb du fichier (réservé à l'enrichissement auto).
+    const payload = { title, force_refresh: true, browse: true };
     if (isFolder) payload.path = folderPath;
     else if (!isBatch && filePath) payload.path = filePath;
     if (!isFolder && !isBatch && mediaType !== 'movie') { payload.season = file?.season; payload.episode = file?.episode; }
@@ -71,7 +73,8 @@ function executeManualSearch() {
             const notFound = r.not_found
                 ? `<div class="search-badge search-badge--notfound" title="${esc(tr('search_not_found'))}"><i class="mdi mdi-alert-circle-outline"></i> ${esc(tr('search_not_found'))}</div>`
                 : '';
-            const poster = (r.poster || od.Poster) ? `<img src="${esc(r.poster || od.Poster)}" alt="">` : (mediaType === 'movie' ? '🎬' : '📺');
+            const posterSrc = [r.poster, od.Poster].find(p => p && p !== 'N/A') || '';
+            const poster = posterSrc ? `<img src="${esc(posterSrc)}" alt="">` : (mediaType === 'movie' ? '🎬' : '📺');
             html += `<div class="result-item" data-ridx="${i}" onclick="selectResult(this)">
                 <div class="result-poster">${poster}</div>
                 <div class="result-info">
@@ -277,8 +280,6 @@ function libApplyRename(filePath) {
     postJSON('/api/rename', { path: file.path, new_name: newName })
         .then(data => {
             if (!data.success) { alert(`✗ ${tr('err_rename')}\n${data.message}`); refreshLibrary(); return; }
-            // Le nom du fichier a changé : l'entrée cache de son dossier est périmée.
-            if (typeof invalidateLibTreePath === 'function') invalidateLibTreePath(dirnameLibPath(file.path));
             refreshLibrary();
         })
         .catch(e => { alert(`✗ ${tr('err_rename')}\n${e.message}`); refreshLibrary(); });

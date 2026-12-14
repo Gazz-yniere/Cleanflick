@@ -73,6 +73,62 @@ def _filter_for_file(results, file_imdb, media_type, title, year):
     return stub if stub else []
 
 
+def _typed_cache_hit(label, media_type, results, cache_source, file_imdb, title, year,
+                     season=None, episode=None, browse=False):
+    """Réponse de cache enrichie OMDb + filtrée par IMDb du fichier (sauf en
+    mode browse : la recherche manuelle doit montrer tous les candidats)."""
+    out = {'results': results, 'cache_source': cache_source}
+    omdb.fetch_omdb_ratings(out['results'][:3])
+    omdb.attach_omdb(out['results'])
+    if media_type == 'tv':
+        omdb.attach_episode_omdb(out['results'], season, episode)
+    out['results'] = results if browse else _filter_for_file(out['results'], file_imdb, media_type, title, year)
+    return jsonify(out)
+
+
+def _search_typed(label, media_type, params, file_path, file_imdb, force_refresh,
+                  search_fn, season=None, episode=None, browse=False):
+    """Corps commun des routes /api/search/movie et /api/search/tv : caches
+    fichier puis paramètres, repli TVDB, mise en cache, filtrage IMDb.
+    `browse` (recherche manuelle) sert la liste TVDB complète sans filtrage
+    par IMDb du fichier ; le stub OMDb ne subsiste que si TVDB ne renvoie
+    rien du tout."""
+    cached_file = cached = None
+    if not force_refresh:
+        cached_file = file_cache_lookup(file_path)
+        if cached_file is not None and (browse or not (file_imdb and not _results_have_imdb(cached_file.get('results'), file_imdb))):
+            logger.info(f"Search {label}: cache hit (file) for {file_path}")
+            return _typed_cache_hit(label, media_type, cached_file.get('results', []), 'file',
+                                    file_imdb, params['title'], params.get('year'), season, episode, browse)
+
+    key = params_cache_key({'type': media_type, **params})
+    if not force_refresh:
+        cached = db.cache_get(key)
+        if cached is not None and (browse or not (file_imdb and not _results_have_imdb(cached.get('results'), file_imdb))):
+            logger.info(f"Search {label}: cache hit (params) key={key}")
+            return _typed_cache_hit(label, media_type, cached.get('results', []), 'params',
+                                    file_imdb, params['title'], params.get('year'), season, episode, browse)
+    if cached_file is not None:
+        logger.info(f"Search {label}: cache (file) INVALIDÉ pour {file_path} (imdb {file_imdb} absent) → re-recherche")
+    elif cached is not None:
+        logger.info(f"Search {label}: cache (params) INVALIDÉ key={key} (imdb {file_imdb} absent) → re-recherche")
+
+    res = search_fn()
+    omdb.fetch_omdb_ratings(res[:3])
+    omdb.attach_omdb(res)
+    if media_type == 'tv':
+        omdb.attach_episode_omdb(res, season, episode)
+    try:
+        db.cache_set(key, media_type, res)
+    except Exception:
+        pass
+
+    file_cache_store(file_path, media_type, res)
+    res = res if (browse and res) else _filter_for_file(res, file_imdb, media_type, params['title'], params.get('year'))
+    logger.info(f"Search {label}: returning {len(res)} results from TVDB for title={params['title']}")
+    return jsonify({'results': res, 'cache_source': 'tvdb'})
+
+
 @bp.route('/api/search/auto', methods=['POST'])
 @login_required
 def api_search_auto():
@@ -161,47 +217,12 @@ def api_search_auto():
 def api_search_movie():
     d = request.json or {}
     params = {'title': d.get('title', ''), 'year': d.get('year')}
-    force_refresh = bool(d.get('force_refresh'))
-    # file-specific cache support
     file_path = d.get('path') or d.get('file_path')
     file_imdb = _imdb_from_path(file_path)
-    cached_file = cached = None
-    if not force_refresh:
-        cached_file = file_cache_lookup(file_path)
-        if cached_file is not None and not (file_imdb and not _results_have_imdb(cached_file.get('results'), file_imdb)):
-            logger.info(f"Search movie: cache hit (file) for {file_path}")
-            out = {'results': cached_file.get('results', []), 'cache_source': 'file'}
-            omdb.fetch_omdb_ratings(out['results'][:3])
-            omdb.attach_omdb(out['results'])
-            out['results'] = _filter_for_file(out['results'], file_imdb, 'movie', params['title'], params.get('year'))
-            return jsonify(out)
-
-    key = params_cache_key({'type': 'movie', **params})
-    if not force_refresh:
-        cached = db.cache_get(key)
-        if cached is not None and not (file_imdb and not _results_have_imdb(cached.get('results'), file_imdb)):
-            logger.info(f"Search movie: cache hit (params) key={key}")
-            out = {'results': cached.get('results', []), 'cache_source': 'params'}
-            omdb.fetch_omdb_ratings(out['results'][:3])
-            omdb.attach_omdb(out['results'])
-            out['results'] = _filter_for_file(out['results'], file_imdb, 'movie', params['title'], params.get('year'))
-            return jsonify(out)
-    if cached_file is not None:
-        logger.info(f"Search movie: cache (file) INVALIDÉ pour {file_path} (imdb {file_imdb} absent) → re-recherche")
-    elif cached is not None:
-        logger.info(f"Search movie: cache (params) INVALIDÉ key={key} (imdb {file_imdb} absent) → re-recherche")
-    res = state.api_handler.search_movie(params['title'], params['year'], file_imdb)
-    omdb.fetch_omdb_ratings(res[:3])
-    omdb.attach_omdb(res)
-    try:
-        db.cache_set(key, 'movie', res)
-    except Exception:
-        pass
-
-    file_cache_store(file_path, 'movie', res)
-    res = _filter_for_file(res, file_imdb, 'movie', params['title'], params.get('year'))
-    logger.info(f"Search movie: returning {len(res)} results from TVDB for title={params['title']}")
-    return jsonify({'results': res, 'cache_source': 'tvdb'})
+    return _search_typed('movie', 'movie', params, file_path, file_imdb,
+                         bool(d.get('force_refresh')),
+                         lambda: state.api_handler.search_movie(params['title'], params['year'], file_imdb),
+                         browse=bool(d.get('browse')))
 
 
 @bp.route('/api/search/tv', methods=['POST'])
@@ -211,49 +232,12 @@ def api_search_tv():
     params = {'title': d.get('title', '')}
     season = d.get('season')
     episode = d.get('episode')
-    force_refresh = bool(d.get('force_refresh'))
     file_path = d.get('path') or d.get('file_path')
     file_imdb = _imdb_from_path(file_path)
-    cached_file = cached = None
-    if not force_refresh:
-        cached_file = file_cache_lookup(file_path)
-        if cached_file is not None and not (file_imdb and not _results_have_imdb(cached_file.get('results'), file_imdb)):
-            logger.info(f"Search tv: cache hit (file) for {file_path}")
-            out = {'results': cached_file.get('results', []), 'cache_source': 'file'}
-            omdb.fetch_omdb_ratings(out['results'][:3])
-            omdb.attach_omdb(out['results'])
-            omdb.attach_episode_omdb(out['results'], season, episode)
-            out['results'] = _filter_for_file(out['results'], file_imdb, 'tv', params['title'], None)
-            return jsonify(out)
-
-    key = params_cache_key({'type': 'tv', **params})
-    if not force_refresh:
-        cached = db.cache_get(key)
-        if cached is not None and not (file_imdb and not _results_have_imdb(cached.get('results'), file_imdb)):
-            logger.info(f"Search tv: cache hit (params) key={key}")
-            out = {'results': cached.get('results', []), 'cache_source': 'params'}
-            omdb.fetch_omdb_ratings(out['results'][:3])
-            omdb.attach_omdb(out['results'])
-            omdb.attach_episode_omdb(out['results'], season, episode)
-            out['results'] = _filter_for_file(out['results'], file_imdb, 'tv', params['title'], None)
-            return jsonify(out)
-    if cached_file is not None:
-        logger.info(f"Search tv: cache (file) INVALIDÉ pour {file_path} (imdb {file_imdb} absent) → re-recherche")
-    elif cached is not None:
-        logger.info(f"Search tv: cache (params) INVALIDÉ key={key} (imdb {file_imdb} absent) → re-recherche")
-    res = state.api_handler.search_tv(params['title'], imdb_id=file_imdb)
-    omdb.fetch_omdb_ratings(res[:3])
-    omdb.attach_omdb(res)
-    omdb.attach_episode_omdb(res, season, episode)
-    try:
-        db.cache_set(key, 'tv', res)
-    except Exception:
-        pass
-
-    file_cache_store(file_path, 'tv', res)
-    res = _filter_for_file(res, file_imdb, 'tv', params['title'], None)
-    logger.info(f"Search tv: returning {len(res)} results from TVDB for title={params['title']}")
-    return jsonify({'results': res, 'cache_source': 'tvdb'})
+    return _search_typed('tv', 'tv', params, file_path, file_imdb,
+                         bool(d.get('force_refresh')),
+                         lambda: state.api_handler.search_tv(params['title'], imdb_id=file_imdb),
+                         season, episode, browse=bool(d.get('browse')))
 
 
 @bp.route('/api/movie/<int:movie_id>')

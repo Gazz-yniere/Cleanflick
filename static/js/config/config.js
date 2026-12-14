@@ -22,14 +22,8 @@ function saveConfig(cfg) {
             if ('tv_format' in cfg)    { localStorage.setItem('cleanflick_tv_format', cfg.tv_format || '');       globalConfig.tv_format = cfg.tv_format; }
             if ('series_folder_format' in cfg) { localStorage.setItem('cleanflick_series_folder_format', cfg.series_folder_format || ''); globalConfig.series_folder_format = cfg.series_folder_format; }
             if ('show_s00_specials' in cfg) {
-                libShowS00 = !!cfg.show_s00_specials;
-                const c = document.getElementById('library-tree');
-                if (c && c.children.length && !c.querySelector('.loading, .empty-state')) {
-                    // Le S00 change les compteurs : on invalide les compteurs
-                    // manquants (re-calculés au rechargement des dossiers ouverts).
-                    c.querySelectorAll('.lib-node').forEach(n => { n._missingCount = undefined; });
-                    refreshLibrary();
-                }
+                // Le S00 change les compteurs d'épisodes : recharger la grille.
+                refreshLibrary();
             }
             msg.innerHTML = `<div class="message success">✓ Configuration enregistrée</div>`;
             setTimeout(() => { if (msg) msg.innerHTML = ''; }, 2000);
@@ -49,7 +43,6 @@ function loadConfig() {
             ['tvdb_api_key','omdb_api_key','movie_format','tv_format','series_folder_format','input_path','movie_output_path','tv_output_path','cache_refresh_days'].forEach(k => setVal(k, data[k] ?? ''));
             const s00 = document.getElementById('show_s00_specials');
             if (s00) s00.checked = data.show_s00_specials === true;
-            libShowS00 = data.show_s00_specials === true;
             const mf = localStorage.getItem('cleanflick_movie_format');
             const tf = localStorage.getItem('cleanflick_tv_format');
             const sf = localStorage.getItem('cleanflick_series_folder_format');

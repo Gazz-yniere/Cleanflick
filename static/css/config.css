@@ -1,5 +1,17 @@
 /* ── Config sections ──────────────────────────────────────────────────────── */
 .config-page { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; }
+/* Mobile : colonne unique — la grille 2 colonnes écrasait les inputs dans
+   leur cellule (débordement sous le column voisin). */
+@media (max-width: 900px) {
+    .config-page { grid-template-columns: minmax(0, 1fr); }
+    .formats-grid { grid-template-columns: minmax(0, 1fr); }
+    .config-page input:not([type="checkbox"]):not([type="radio"]) { width: 100%; min-width: 0; }
+    /* Le label nowrap de la ligne cache poussait l'input à ~20 px : il passe
+       au-dessus, l'input en pleine largeur dessous. */
+    .cache-row { flex-wrap: wrap; }
+    .cache-row label { white-space: normal; width: 100%; }
+    .cache-row input { width: 100%; }
+}
 
 /* ── API usage ───────────────────────────────────────────────────────────── */
 .usage-grid { display: flex; flex-direction: column; gap: 10px; }
@@ -14,7 +26,7 @@
 .cache-row { display: flex; gap: 10px; align-items: center; margin-top: 14px; }
 .cache-row label { font-weight: bold; color: var(--c-text2); font-size: 1em; white-space: nowrap; }
 .cache-row input {
-    width: 90px; padding: 0 10px; height: 32px; border: 1px solid var(--c-border); border-radius: var(--radius);
+    width: 90px; padding: 0 10px; height: 30px; border: 1px solid var(--c-border); border-radius: var(--radius-sm);
     font-family: monospace; font-size: 1em; background: var(--c-surface2); color: var(--c-bright);
 }
 .cache-row input:focus { outline: none; border-color: var(--c-accent); box-shadow: 0 0 0 3px var(--c-accent-dim); }
@@ -26,7 +38,7 @@
 .form-field          { margin-bottom: 14px; }
 .form-field label    { display: block; margin-bottom: 6px; font-weight: bold; color: var(--c-text2); font-size: 1em; }
 .form-field input {
-    width: 100%; padding: 0 10px; height: 36px; border: 1px solid var(--c-border); border-radius: var(--radius-sm);
+    width: 100%; padding: 0 10px; height: 30px; border: 1px solid var(--c-border); border-radius: var(--radius-sm);
     font-family: var(--font-mono); font-size: 0.95em; background: var(--c-surface2); color: var(--c-bright);
     transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
 }

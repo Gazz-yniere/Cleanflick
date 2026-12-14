@@ -2,6 +2,8 @@
 let scanEventSource = null;
 let _appInitializing = true;
 
+const SIDEBAR_KEY = 'cleanflick_sidebar';
+
 function switchTab(tab, e) {
     if (e) e.preventDefault();
     if (Object.keys(pendingConfigChanges).length > 0) {
@@ -13,16 +15,50 @@ function switchTab(tab, e) {
     document.querySelectorAll('.section').forEach(el => el.classList.remove('active'));
     document.querySelectorAll('.nav-link').forEach(el => el.classList.remove('active'));
     document.getElementById(tab)?.classList.add('active');
-    if (e?.target) e.target.closest('.nav-link').classList.add('active');
+    document.querySelector(`.nav-link[data-tab="${tab}"]`)?.classList.add('active');
     try { localStorage.setItem(LIB_TAB_KEY, tab); } catch (err) {}
+    if (window.innerWidth <= 900) document.getElementById('sidebar')?.classList.remove('mobile-open');
     if (tab === 'files' && !_appInitializing) scanFiles(false);
     if (tab === 'config') loadConfig();
     if (tab === 'history') loadHistory(false, false);
     if (tab === 'library') {
-        const c = document.getElementById('library-tree');
-        if (!c || !c.children.length || c.querySelector('.loading, .empty-state')) loadLibrary();
-        // sinon : on garde l'état déjà affiché (chargement lazy conservé), pas de rechargement.
+        // La grille se re-rend depuis son cache TTL si déjà chargée.
+        if (typeof loadLibGrid === 'function') loadLibGrid();
     }
+}
+
+// ── Sidebar : rail réduit (bureau) / superposition dépliable (petit écran) ───
+function toggleSidebar() {
+    const sidebar = document.getElementById('sidebar');
+    if (window.innerWidth <= 900) {
+        sidebar?.classList.toggle('mobile-open');
+        return;
+    }
+    const collapsed = document.querySelector('.container')?.classList.toggle('sidebar-collapsed');
+    try { localStorage.setItem(SIDEBAR_KEY, collapsed ? 'collapsed' : 'expanded'); } catch (err) {}
+    sidebar?.querySelector('.sidebar-toggle')
+        ?.setAttribute('aria-label', collapsed ? 'Expand sidebar' : 'Collapse sidebar');
+}
+
+function initSidebar() {
+    try {
+        if (localStorage.getItem(SIDEBAR_KEY) === 'collapsed') {
+            document.querySelector('.container')?.classList.add('sidebar-collapsed');
+        }
+    } catch (err) {}
+    const sidebar = document.getElementById('sidebar');
+    if (!sidebar) return;
+    // Tap sur le rail (hors lien/bouton) : déplie/replie la superposition mobile.
+    sidebar.addEventListener('click', (e) => {
+        if (window.innerWidth > 900 || e.target.closest('a, button')) return;
+        sidebar.classList.toggle('mobile-open');
+    });
+    // Tap hors sidebar : referme la superposition mobile.
+    document.addEventListener('click', (e) => {
+        if (window.innerWidth <= 900 && !e.target.closest('.sidebar')) {
+            sidebar.classList.remove('mobile-open');
+        }
+    });
 }
 
 // ── Init ──────────────────────────────────────────────────────────────────────
@@ -34,6 +70,8 @@ document.addEventListener('DOMContentLoaded', () => {
     initConfigAutoSave();
     loadApiUsage();
     initLibSliders();
+    initSidebar();
+    if (typeof updateLibTypeButtons === 'function') updateLibTypeButtons();
 
     const savedTab = localStorage.getItem(LIB_TAB_KEY);
     if (savedTab && ['files', 'library', 'history', 'config'].includes(savedTab)) {
@@ -55,9 +93,7 @@ document.addEventListener('DOMContentLoaded', () => {
                                 data.old_path, data.new_path, data.new_name, data.meta, data.tvdbid
                             );
                         } else {
-                            if (typeof clearLibTreeCache === 'function') clearLibTreeCache();
-                            const c = document.getElementById('library-tree');
-                            if (c && c.children.length) refreshLibrary();
+                            refreshLibrary();
                         }
                     } else if (data.event === 'usage-refresh') {
                         loadApiUsage();

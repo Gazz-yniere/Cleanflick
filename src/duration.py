@@ -84,30 +84,6 @@ def get_duration_cached(path, size, mtime, cached=None, non_blocking=False):
     return None
 
 
-def duration_for(path):
-    """Durée pour l'affichage du scan : cache mémoire d'abord, puis cache BDD
-    (invalidé si taille/mtime change), sinon mise en file du parse. Le scan
-    HTTP ne doit jamais attendre l'analyse binaire d'une vidéo."""
-    try:
-        st = os.stat(path)
-        mt, sz = int(st.st_mtime), st.st_size
-    except Exception:
-        return None
-    key = (path, mt)
-    if key in _MEDIA_DUR_CACHE:
-        return _MEDIA_DUR_CACHE[key]
-    try:
-        cached = db.media_dur_get(path)
-        if cached and cached.get('size') == sz and cached.get('mtime') == mt:
-            minutes = cached.get('minutes')
-            _MEDIA_DUR_CACHE[key] = minutes
-            return minutes
-    except Exception:
-        pass
-    _dur_enqueue(path, mt)
-    return None
-
-
 def durations_for(paths):
     """Resolve scan durations with one bounded DB lookup instead of one per file."""
     path_stats = {}

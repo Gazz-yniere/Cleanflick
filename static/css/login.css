@@ -23,7 +23,7 @@ body.login { display: flex; align-items: center; justify-content: center; min-he
     font-size: 0.85em; font-weight: 550; color: var(--c-text2);
 }
 .card input {
-    width: 100%; padding: 11px 12px; border: 1px solid var(--c-border); border-radius: var(--radius-sm);
+    width: 100%; height: 30px; padding: 0 10px; border: 1px solid var(--c-border); border-radius: var(--radius-sm);
     font-size: 1em; background: var(--c-bg); color: var(--c-bright); margin-bottom: 16px;
     transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
 }
@@ -33,12 +33,12 @@ body.login { display: flex; align-items: center; justify-content: center; min-he
     box-shadow: 0 0 0 3px var(--c-accent-dim);
 }
 .card button {
-    width: 100%; padding: 11px; background: var(--c-accent); color: var(--c-accent-ink);
-    border: none; border-radius: var(--radius-sm); font-size: 1em; font-weight: 550; cursor: pointer;
-    display: flex; align-items: center; justify-content: center; gap: 8px;
+    width: 100%; height: 30px; padding: 0 10px; background: var(--c-accent-dim); color: var(--c-accent-hv);
+    border: 1px solid transparent; border-radius: var(--radius-sm); font-size: 0.9em; font-weight: 500; cursor: pointer;
+    display: flex; align-items: center; justify-content: center; gap: 6px;
     transition: background var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
-.card button:hover { background: var(--c-accent-hv); }
+.card button:hover { background: rgba(232, 135, 30, 0.28); }
 .card button:active { transform: scale(0.97); }
 .card button:focus-visible { outline: 2px solid var(--c-accent); outline-offset: 2px; }
 .card .error {

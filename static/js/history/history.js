@@ -1,6 +1,6 @@
 // ── History ───────────────────────────────────────────────────────────────────
 const HISTORY_PAGE_SIZE = 100;
-const HISTORY_CACHE_KEY = 'cleanflick_history_cache_v1';
+const HISTORY_CACHE_KEY = 'cleanflick_history_cache_v2';
 const HISTORY_CACHE_MAX_CHARS = 350_000;
 let _historyRequestId = 0;
 let _historyHasMore = false;
@@ -13,7 +13,7 @@ function readHistoryCache() {
             return null;
         }
         const cache = JSON.parse(raw);
-        if (cache?.version !== 1 || !Array.isArray(cache.entries) || !Number.isFinite(cache.ts)) {
+        if (cache?.version !== 2 || !Array.isArray(cache.entries) || !Number.isFinite(cache.ts)) {
             try { localStorage.removeItem(HISTORY_CACHE_KEY); } catch (e) {}
             return null;
         }
@@ -38,7 +38,7 @@ function saveHistoryCache() {
         let cachedEntries = entries;
         let raw;
         const makeRaw = list => JSON.stringify({
-            version: 1,
+            version: 2,
             ts: _historyUpdatedAt || Date.now(),
             hasMore: _historyHasMore || list.length < entries.length,
             entries: list,
@@ -67,6 +67,61 @@ function saveHistoryCache() {
     } catch (e) {}
 }
 
+// Bloc dossier › nom : le dossier en petit au-dessus du nom, tooltip du chemin
+// complet — sans ça on ne voit pas d'où vient ni où va le fichier.
+function histPathBlock(path, name, cls) {
+    const raw = String(path || '');
+    const sep = Math.max(raw.lastIndexOf('\\'), raw.lastIndexOf('/'));
+    const dir = sep >= 0 ? raw.slice(0, sep + 1) : '';
+    const base = sep >= 0 ? raw.slice(sep + 1) : raw;
+    return `<div class="hist-path ${cls}" title="${esc(raw)}">`
+        + `<span class="hist-dir">${esc(dir)}</span>`
+        + `<span class="hist-name">${esc(name || base)}</span></div>`;
+}
+
+function histStatusChip(e, i) {
+    const reason = e.revert_reason ? ` title="${esc(e.revert_reason)}"` : '';
+    if (e.revert_status === 'reverted')
+        return `<span class="hist-status hist-status--reverted"${reason}><i class="mdi mdi-undo"></i> ${tr('hist_op_revert')}</span>`;
+    if (e.revert_status === 'missing')
+        return `<span class="hist-status hist-status--missing"${reason}><i class="mdi mdi-alert-circle"></i> ${tr('hist_file_missing')}</span>`;
+    if (e.revert_status === 'conflict')
+        return `<span class="hist-status hist-status--conflict"${reason}><i class="mdi mdi-alert"></i> ${tr('hist_status_conflict')}</span>`;
+    if (e.revert_status === 'superseded') {
+        // Chaîne suivie : lien vers l'opération qui a repris le fichier
+        // (celle dont from_path == to_path de cette entrée), sur la même
+        // ligne que le badge d'opération — pas de puce orpheline.
+        const list = window._historyEntries || [];
+        const t = list.findIndex(x => x !== e && x.from_path === e.to_path);
+        const target = t >= 0 ? list[t] : null;
+        const label = target
+            ? `${tr('hist_status_superseded')} · ${{ rename: tr('hist_op_rename'), move: tr('hist_op_move'), revert: tr('hist_op_revert') }[target.op] || target.op} ${esc(target.date || '')}`
+            : tr('hist_status_superseded');
+        if (target)
+            return `<button class="hist-status hist-status--superseded hist-chain" title="${esc(label)}" onclick="histChainTo(${t})"><i class="mdi mdi-link-variant"></i></button>`;
+        return `<span class="hist-status hist-status--superseded" title="${esc(label)}"><i class="mdi mdi-link-variant"></i></span>`;
+    }
+    return '';
+}
+
+// Saut sur la ligne correspondante de la chaîne + flash pour la repérer.
+function histChainTo(i) {
+    const row = document.querySelector(`tr[data-hist-idx="${i}"]`);
+    if (!row) return;
+    row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    row.classList.remove('hist-row-flash');
+    void row.offsetWidth;
+    row.classList.add('hist-row-flash');
+    setTimeout(() => row.classList.remove('hist-row-flash'), 1500);
+}
+
+function toggleHistSubs(i, btn) {
+    const row = document.querySelector(`tr[data-hist-idx="${i}"] .hist-subs`);
+    if (!row) return;
+    row.hidden = !row.hidden;
+    btn.classList.toggle('open', !row.hidden);
+}
+
 function renderHistoryEntries(entries, startIndex) {
     const tbody = document.getElementById('history-tbody');
     const markup = entries.map((e, index) => {
@@ -74,27 +129,34 @@ function renderHistoryEntries(entries, startIndex) {
             const opLabel = { rename: tr('hist_op_rename'), move: tr('hist_op_move'), revert: tr('hist_op_revert') }[e.op] || e.op;
             const opClass = { rename: 'op-rename', move: 'op-move', revert: 'op-revert' }[e.op] || 'op-rename';
 
+            // Bouton de revert seulement quand il est encore possible ; les
+            // états bloquants (conflit, introuvable) vivent en chip avec raison.
             let actionHtml = '';
-            const rs = e.revert_status;
-            if (rs === 'available') {
+            if (e.can_revert) {
                 actionHtml = `<button class="btn-small revert" title="${tr('btn_revert')}" onclick="revertEntry(${i})"><i class="mdi mdi-undo"></i></button>`;
-            } else if (rs === 'reverted') {
-                actionHtml = `<span class="hist-status hist-status--reverted"><i class="mdi mdi-undo"></i> ${tr('hist_op_revert')}</span>`;
-            } else if (rs === 'missing') {
-                actionHtml = `<span class="hist-status hist-status--missing"><i class="mdi mdi-alert-circle"></i> ${tr('hist_file_missing')}</span>`;
-            } else if (rs === 'conflict') {
-                actionHtml = `<span class="hist-status hist-status--conflict"><i class="mdi mdi-alert"></i></span>`;
             }
 
+            const subs = Array.isArray(e.subs) ? e.subs : [];
+            const subsHtml = subs.length ? `
+                <button class="hist-subs-toggle" onclick="toggleHistSubs(${i}, this)"><i class="mdi mdi-chevron-down"></i> ${tr('hist_subs_more').replace('{n}', String(subs.length))}</button>
+                <div class="hist-subs" hidden>${subs.map(s => `<div class="hist-sub-row">${histPathBlock(s.from_path, s.from_name, 'hist-path--from')}<span class="hist-arrow">→</span>${histPathBlock(s.to_path, s.to_name, 'hist-path--to')}</div>`).join('')}</div>` : '';
+
+            const revertLink = e.op === 'revert' && e.revert_of ? `
+                <div class="hist-revert-link"><i class="mdi mdi-undo-variant"></i> ${tr('hist_revert_of')} ${
+                    { rename: tr('hist_op_rename'), move: tr('hist_op_move'), revert: tr('hist_op_revert') }[e.revert_of_op] || e.revert_of_op || ''
+                } ${esc(e.revert_of_date || '')}</div>` : '';
+
             const statusLine = `<div class="hist-name-section">
-                <div class="hist-name-from">${esc(e.from_name)}</div>
+                ${histPathBlock(e.from_path, e.from_name, 'hist-path--from')}
                 <div class="hist-arrow">→</div>
-                <div class="hist-name-to">${esc(e.to_name)}</div>
+                ${histPathBlock(e.to_path, e.to_name, 'hist-path--to')}
+                ${revertLink}
+                ${subsHtml}
             </div>`;
 
             return `<tr data-hist-idx="${i}">
                 <td class="hist-date">${esc(e.date)}</td>
-                <td><span class="hist-op ${opClass}">${opLabel}</span></td>
+                <td class="hist-ops"><div class="hist-ops-in"><span class="hist-op ${opClass}">${opLabel}</span>${histStatusChip(e, i)}</div></td>
                 <td class="hist-combined">${statusLine}</td>
                 <td class="hist-actions"><div id="hist-prog-${i}">${actionHtml}</div></td>
             </tr>`;
@@ -182,18 +244,34 @@ async function revertEntry(i) {
     const entry = window._historyEntries?.[i];
     if (!entry) return;
     const progEl = document.getElementById(`hist-prog-${i}`);
-    if (progEl) progEl.innerHTML = `<span style="color:#e67e22">◌ ${tr('searching')}</span>`;
+    const setProg = html => { if (progEl) progEl.innerHTML = html; };
+    setProg(`<span style="color:#e67e22">◌ ${tr('searching')}</span>`);
     try {
         const data = await postJSON('/api/revert', { id: entry.id });
         if (!data.success) throw new Error(data.message);
-        if (progEl) progEl.innerHTML = `<span style="color:#27ae60">✓ ${tr('hist_reverted')}</span>`;
+        // Revert cross-dossier asynchrone : on suit la progression jusqu'à
+        // finished au lieu d'un ✓ immédiat qui ment sur l'état réel.
+        if (data.job_id && data.file_size) {
+            for (let t = 0; t < 75; t++) {
+                await new Promise(res => setTimeout(res, 400));
+                const p = await fetch(`/api/move-progress/${data.job_id}`).then(r => r.json()).catch(() => null);
+                if (!p) break;
+                if (!p.finished) {
+                    setProg(`<span style="color:#e67e22">◌ ${p.percent || 0}%</span>`);
+                    continue;
+                }
+                if (p.error) throw new Error(p.error);
+                break;
+            }
+        }
+        setProg(`<span style="color:#27ae60">✓ ${tr('hist_reverted')}</span>`);
         // Toujours rescanner après un revert pour mettre à jour le tableau des fichiers
         setTimeout(() => {
             loadHistory();
             scanFiles();
         }, 600);
     } catch(e) {
-        if (progEl) progEl.innerHTML = `<span style="color:#e74c3c">✗ ${esc(e.message)}</span>`;
+        setProg(`<span style="color:#e74c3c">✗ ${esc(e.message)}</span>`);
     }
 }
 

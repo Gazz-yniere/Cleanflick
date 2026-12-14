@@ -1,7 +1,7 @@
 /* ── History table column widths ─────────────────────────────────────────── */
 .col-hist-date    { width: 12%; }
-.col-hist-op      { width: 10%; }
-.col-hist-change  { width: 64%; }
+.col-hist-op      { width: 13%; }
+.col-hist-change  { width: 61%; }
 .col-hist-actions { width: 14%; }
 
 /* ── History ──────────────────────────────────────────────────────────────── */
@@ -15,19 +15,43 @@
 
 .hist-name-section { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
-.hist-name-from {
-    flex: 1; min-width: 150px; font-size: 1em; color: var(--c-text);
-    word-break: break-word; padding: 4px 8px;
-    background: var(--c-surface3); border-radius: var(--radius-sm);
+/* Bloc dossier › nom : dossier en petit au-dessus, nom en dessous, tooltip du
+   chemin complet — d'où vient et où va le fichier se lit d'un coup d'œil. */
+.hist-path {
+    flex: 1; min-width: 150px; display: flex; flex-direction: column; gap: 2px;
+    padding: 4px 8px; background: var(--c-surface3); border-radius: var(--radius-sm);
 }
+/* Dossier sur UNE ligne (ellipsis) : le chemin complet vit dans le tooltip du
+   bloc ; plus de retour à la ligne qui rendrait cette ligne plus haute que les
+   autres — toutes les lignes du tableau ont désormais la même hauteur. */
+.hist-path .hist-dir { font-size: .85em; color: var(--c-text4); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hist-path .hist-name { font-size: 1em; color: var(--c-text); word-break: break-word; }
+.hist-path--to { background: var(--c-success-soft); border-radius: var(--radius-sm); border-left: 2px solid var(--c-success); }
+.hist-path--to .hist-name { color: var(--c-bright); }
 
 .hist-arrow { color: var(--c-accent); font-weight: bold; flex-shrink: 0; font-size: 1em; }
 
-.hist-name-to {
-    flex: 1; min-width: 150px; font-size: 1em; color: var(--c-bright);
-    word-break: break-word; padding: 4px 8px;
-    background: var(--c-success-soft); border-radius: var(--radius-sm); border-left: 2px solid var(--c-success);
+/* Ligne revert reliée à l'opération annulée : plus de ligne orpheline. */
+.hist-revert-link {
+    flex-basis: 100%; display: flex; align-items: center; gap: 6px;
+    font-size: .9em; color: var(--c-success);
 }
+
+/* Sous-titres groupés sur la ligne parent : dépliables, un par un. */
+.hist-subs-toggle {
+    flex-basis: 100%; display: inline-flex; align-items: center; gap: 4px;
+    align-self: flex-start; padding: 2px 8px; border: none; border-radius: var(--radius-sm);
+    background: var(--c-surface3); color: var(--c-text3); cursor: pointer;
+    font-size: .9em; font-weight: 600;
+}
+.hist-subs-toggle:hover { background: var(--c-surface2); color: var(--c-text); }
+.hist-subs-toggle i { transition: transform .12s ease-out; }
+.hist-subs-toggle.open i { transform: rotate(180deg); }
+.hist-subs {
+    flex-basis: 100%; display: flex; flex-direction: column; gap: 4px;
+    padding-left: 10px; border-left: 2px solid var(--c-border2);
+}
+.hist-sub-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 .hist-actions { text-align: center; vertical-align: middle; padding: 6px 12px; }
 
@@ -40,6 +64,21 @@
 .hist-status--reverted { background: var(--c-success-bg); color: var(--c-success); border: 1px solid var(--c-success-bd); }
 .hist-status--missing  { background: var(--c-error-bg); color: var(--c-error); border: 1px solid var(--c-error-bd); }
 .hist-status--conflict { background: var(--c-warning-bg); color: var(--c-warning); border: 1px solid var(--c-warning-bd); }
+.hist-status--superseded { background: rgba(93, 173, 226, 0.12); color: var(--c-info); border: 1px solid rgba(93, 173, 226, 0.4); }
+/* Badge d'opération + puce de statut sur la MÊME ligne (plus de puce orpheline
+   sous le bloc de noms) ; la chaîne suivie tient en icône lien cliquable.
+   Le flex vit dans un wrapper interne : le <td> reste une table-cell (il
+   s'étire à la hauteur de la ligne, alignement middle) — un td en display:flex
+   s'effondrait à la hauteur de son contenu. */
+.hist-ops { vertical-align: middle; }
+.hist-ops-in { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.hist-status.hist-chain {
+    padding: 0; width: 24px; height: 24px; border-radius: 50%;
+    justify-content: center; cursor: pointer; flex-shrink: 0;
+}
+.hist-status.hist-chain:hover { background: var(--c-accent-dim); color: var(--c-accent-hv); border-color: var(--c-accent); }
+@keyframes histFlash { 0% { background: var(--c-accent-dim); } 100% { background: transparent; } }
+tr.hist-row-flash { animation: histFlash 1.5s ease-out; }
 
 /* Lignes historique plus compactes */
 #history .files-table tr          { height: 52px; }
@@ -49,8 +88,22 @@
 #history .hist-date          { padding: 6px 12px; }
 #history .hist-actions       { padding: 6px 12px; }
 #history .hist-name-section  { gap: 6px; }
-#history .hist-name-from,
-#history .hist-name-to       { padding: 2px 6px; min-width: 100px; }
+#history .hist-path          { padding: 2px 6px; min-width: 100px; }
 
 .history-load-more { display: block; margin: 14px auto 0; }
 .history-load-more[hidden] { display: none; }
+
+/* Mobile : lignes empilées au lieu des colonnes figées — le contenu nowrap
+   (date, badge d'opération, badge de statut) débordait de sa cellule et se
+   faisait couper à droite sous ~324 px de contenu. */
+@media (max-width: 900px) {
+    #history .files-table thead { display: none; }
+    #history .files-table tr {
+        display: block; height: auto; padding: 6px 0;
+        border-bottom: 1px solid var(--c-surface3);
+    }
+    #history .files-table td { display: block; width: auto; border-bottom: none; }
+    #history .files-table td:nth-child(1),
+    #history .files-table td:nth-child(2) { display: inline-block; }
+    #history .hist-actions { text-align: right; padding: 4px 12px; }
+}

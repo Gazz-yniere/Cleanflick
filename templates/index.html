@@ -17,26 +17,34 @@
 <body>
 <div class="container">
 
-    <header>
-        <div class="header-left">
-            <img src="{{ url_for('static', filename='CleanFlick.png') }}" alt="CleanFlick" class="header-logo">
-            <div>
+    <aside class="sidebar" id="sidebar">
+        <div class="sidebar-brand">
+            <img src="{{ url_for('static', filename='CleanFlick.png') }}" alt="CleanFlick" class="sidebar-logo">
+            <div class="sidebar-brand-text">
                 <h1>CleanFlick</h1>
                 <p>Automatic media file renamer powered by TVDB</p>
             </div>
         </div>
-        <div class="header-right">
-            <button class="btn-lang" id="lang-switch" onclick="cycleLang()">FR</button>
+        <nav class="sidebar-nav">
+            <a href="#" onclick="switchTab('files', event)" class="nav-link active" data-tab="files" data-i18n-title="nav_files"><i class="mdi mdi-folder-play"></i><span data-i18n="nav_files">Fichiers</span></a>
+            <a href="#" onclick="switchTab('library', event)" class="nav-link" data-tab="library" data-i18n-title="nav_library"><i class="mdi mdi-bookshelf"></i><span data-i18n="nav_library">Bibliothèque</span></a>
+            <a href="#" onclick="switchTab('history', event)" class="nav-link" data-tab="history" data-i18n-title="nav_history"><i class="mdi mdi-history"></i><span data-i18n="nav_history">Historique</span></a>
+            <a href="#" onclick="switchTab('config', event)" class="nav-link" data-tab="config" data-i18n-title="nav_config"><i class="mdi mdi-cog"></i><span data-i18n="nav_config">Config</span></a>
+        </nav>
+        <div class="sidebar-info">
+            <span>CleanFlick v{{ app_version }}</span>
+            <a href="https://github.com/Gazz-yniere/Cleanflick" target="_blank"><i class="mdi mdi-github"></i> GitHub</a>
         </div>
-    </header>
+        <div class="sidebar-foot">
+            <button class="btn-lang" id="lang-switch" onclick="cycleLang()" title="Language">FR</button>
+            {% if auth_enabled %}
+            <button class="btn-logout" onclick="window.location='/logout'" data-i18n-title="nav_logout"><i class="mdi mdi-logout"></i><span data-i18n="nav_logout">Déconnexion</span></button>
+            {% endif %}
+            <button class="sidebar-toggle" id="sidebar-toggle" onclick="toggleSidebar()" aria-label="Collapse sidebar"><i class="mdi mdi-chevron-left"></i></button>
+        </div>
+    </aside>
 
-    <nav>
-        <a href="#" onclick="switchTab('files', event)" class="nav-link active"><i class="mdi mdi-folder-play"></i><span data-i18n="nav_files">Fichiers</span></a>
-        <a href="#" onclick="switchTab('library', event)" class="nav-link"><i class="mdi mdi-bookshelf"></i><span data-i18n="nav_library">Bibliothèque</span></a>
-        <a href="#" onclick="switchTab('history', event)" class="nav-link"><i class="mdi mdi-history"></i><span data-i18n="nav_history">Historique</span></a>
-        <a href="#" onclick="switchTab('config', event)" class="nav-link"><i class="mdi mdi-cog"></i><span data-i18n="nav_config">Config</span></a>
-    </nav>
-
+    <div class="main-col">
     <div class="content">
 
         <!-- ===== FICHIERS ===== -->
@@ -46,24 +54,23 @@
                 <button class="filter-btn" data-filter="movie" onclick="filterFiles('movie')" data-i18n="filter_movies"><i class="mdi mdi-movie"></i></button>
                 <button class="filter-btn" data-filter="tv" onclick="filterFiles('tv')" data-i18n="filter_tv"><i class="mdi mdi-television-play"></i></button>
                 <button class="btn btn-primary btn-scan" onclick="scanFiles()" data-i18n="btn_scan"><i class="mdi mdi-refresh"></i></button>
-                <button class="btn btn-secondary" onclick="renameAll()" data-i18n="btn_rename_all"><i class="mdi mdi-check-all"></i></button>
-                <button class="btn btn-secondary" onclick="moveAll()" data-i18n="btn_move_all"><i class="mdi mdi-folder-move"></i></button>
+                <button class="btn btn-secondary files-batch-btn files-batch-btn--icon" onclick="selectAllFiltered()" data-i18n-title="files_select_all"><i class="mdi mdi-select-all"></i></button>
+                <button class="btn btn-secondary files-batch-btn" onclick="renameAll()" data-i18n="btn_rename_all"><i class="mdi mdi-check-all"></i></button>
+                <button class="btn btn-secondary files-batch-btn" onclick="moveAll()" data-i18n="btn_move_all"><i class="mdi mdi-folder-move"></i></button>
             </div>
 
             <div id="files-batch-toolbar" class="files-batch-toolbar" hidden>
                 <span><strong id="files-selected-count" aria-live="polite">0</strong> <span data-i18n="files_selected">épisodes sélectionnés</span></span>
                 <div>
+                    <button class="btn btn-primary" onclick="renameSelected()"><i class="mdi mdi-check-all"></i> <span data-i18n="btn_rename_selected">Renommer</span></button>
+                    <button class="btn btn-primary" onclick="moveSelected()"><i class="mdi mdi-folder-move"></i> <span data-i18n="btn_move_selected">Déplacer</span></button>
                     <button class="btn btn-primary" onclick="manualSearchSelected()"><i class="mdi mdi-magnify"></i> <span data-i18n="btn_search_selected_series">Rechercher la série</span></button>
                     <button class="btn btn-secondary" onclick="clearSelectedEpisodes()"><i class="mdi mdi-close"></i> <span data-i18n="btn_clear_selection">Effacer la sélection</span></button>
                 </div>
+                <span id="files-batch-progress" class="files-batch-progress" hidden aria-live="polite"></span>
             </div>
 
             <div class="files-grid" role="grid" aria-multiselectable="true" data-i18n-aria-label="nav_files">
-                <div class="files-grid-header" role="row">
-                    <span class="col-file" role="columnheader" data-i18n="th_file"></span>
-                    <span class="col-preview" role="columnheader" data-i18n="th_preview"></span>
-                    <span class="col-actions" role="columnheader" data-i18n="th_actions"></span>
-                </div>
                 <div id="files-tbody" role="rowgroup"></div>
             </div>
                 <div id="filesPosterPreview" class="files-poster-preview" hidden>
@@ -76,11 +83,9 @@
         <div id="library" class="section">
             <div class="lib-layout">
                 <aside class="lib-sidebar">
-                    <div class="lib-sidebar-head">
-                        <div class="lib-view-toggle" role="group" data-i18n-aria-label="lib_view_title">
-                            <button class="filter-btn active" id="lib-view-tree" onclick="setLibView('tree')" data-i18n-title="lib_view_tree"><i class="mdi mdi-file-tree"></i><span data-i18n="lib_view_tree">Arbre</span></button>
-                            <button class="filter-btn" id="lib-view-grid" onclick="setLibView('grid')" data-i18n-title="lib_view_grid"><i class="mdi mdi-view-grid"></i><span data-i18n="lib_view_grid">Grille</span></button>
-                        </div>
+                    <div class="lib-type-toggle" role="group" aria-label="Type de média">
+                        <button class="filter-btn" data-lib-type="movie" onclick="setLibTypeFilter('movie')"><i class="mdi mdi-movie"></i><span data-i18n="filter_movies">Films</span></button>
+                        <button class="filter-btn" data-lib-type="tv" onclick="setLibTypeFilter('tv')"><i class="mdi mdi-television-play"></i><span data-i18n="filter_tv">Séries</span></button>
                     </div>
 
                     <div class="lib-side-heading">
@@ -104,53 +109,15 @@
                         </select>
                     </label>
                     <button class="filter-btn" id="lib-filter-missing" onclick="toggleLibMissingFilter()"><i class="mdi mdi-alert-circle-outline"></i><span data-i18n="lib_filter_missing">Manquants</span></button>
+                    <button class="filter-btn" id="lib-filter-nometa" onclick="toggleLibNoMetaFilter()" title="" data-i18n-title="lib_flag_nometa"><i class="mdi mdi-information-outline"></i><span data-i18n="lib_filter_nometa">Sans info</span></button>
+                    <button class="filter-btn" id="lib-filter-dup" onclick="toggleLibDupFilter()" title="" data-i18n-title="lib_flag_dup"><i class="mdi mdi-content-copy"></i><span data-i18n="lib_filter_dup">Doublons</span></button>
 
-                    <details class="lib-filter-group" id="lib-advanced-filters" ontoggle="setLibFacetPreload(this.open)">
+                    <details class="lib-filter-group" id="lib-advanced-filters" data-i18n-title="lib_filter_more" ontoggle="setLibFacetPreload(this.open)">
                         <summary>
                             <span><i class="mdi mdi-tune-variant" aria-hidden="true"></i><span data-i18n="lib_filter_more">Filtres avancés</span></span>
                             <span class="lib-filter-count" id="lib-advanced-count" hidden></span>
                             <i class="mdi mdi-chevron-down lib-details-chevron" aria-hidden="true"></i>
                         </summary>
-                        <div class="lib-filter-group-body">
-                            <details class="lib-genre-section" id="lib-genre-section">
-                                <summary>
-                                    <span><i class="mdi mdi-tag-multiple-outline" aria-hidden="true"></i><span data-i18n="lib_filter_genre">Genre</span></span>
-                                    <span class="lib-genre-count" id="lib-genre-count" hidden></span>
-                                    <i class="mdi mdi-chevron-down lib-details-chevron" aria-hidden="true"></i>
-                                </summary>
-                                <button class="lib-filter-clear" type="button" onclick="libFacetSelectAll('genre', false)" data-i18n="lib_filter_clear">Effacer</button>
-                                <div class="lib-filter-list" id="lib-genre-list"></div>
-                            </details>
-
-                            <div class="lib-side-slider">
-                                <div class="lib-side-slider-head">
-                                    <span class="lib-side-slider-label"><i class="mdi mdi-account-group-outline" aria-hidden="true"></i><span data-i18n="lib_filter_age">Tranche d'âge</span></span>
-                                    <button class="lib-side-reset" onclick="libAgeReset()" data-i18n-title="lib_filter_clear" data-i18n-aria-label="lib_filter_clear"><i class="mdi mdi-filter-remove"></i></button>
-                                </div>
-                                <div class="dual-slider" id="lib-age-slider"></div>
-                            </div>
-                            <div class="lib-side-slider">
-                                <div class="lib-side-slider-head">
-                                    <span class="lib-side-slider-label"><i class="mdi mdi-database" aria-hidden="true"></i><span data-i18n="lib_filter_size">Taille</span></span>
-                                    <button class="lib-side-reset" onclick="libSizeReset()" data-i18n-title="lib_filter_clear" data-i18n-aria-label="lib_filter_clear"><i class="mdi mdi-filter-remove"></i></button>
-                                </div>
-                                <div class="dual-slider" id="lib-size-slider"></div>
-                            </div>
-                            <div class="lib-side-slider">
-                                <div class="lib-side-slider-head">
-                                    <span class="lib-side-slider-label"><i class="mdi mdi-star" aria-hidden="true"></i><span data-i18n="lib_filter_rating">Note</span></span>
-                                    <button class="lib-side-reset" onclick="libRatingReset()" data-i18n-title="lib_filter_clear" data-i18n-aria-label="lib_filter_clear"><i class="mdi mdi-filter-remove"></i></button>
-                                </div>
-                                <div class="dual-slider" id="lib-rating-slider"></div>
-                            </div>
-                            <div class="lib-side-slider">
-                                <div class="lib-side-slider-head">
-                                    <span class="lib-side-slider-label"><i class="mdi mdi-calendar-range" aria-hidden="true"></i><span data-i18n="lib_filter_date">Date</span></span>
-                                    <button class="lib-side-reset" onclick="libDateReset()" data-i18n-title="lib_filter_clear" data-i18n-aria-label="lib_filter_clear"><i class="mdi mdi-filter-remove"></i></button>
-                                </div>
-                                <div class="dual-slider" id="lib-date-slider"></div>
-                            </div>
-                        </div>
                     </details>
 
                     <div class="lib-sort-group">
@@ -161,19 +128,41 @@
                             <button class="filter-btn" id="lib-sort-rating" onclick="setLibSort('rating')"><i class="mdi mdi-star"></i><span data-i18n="lib_sort_rating">Note</span></button>
                         </div>
                     </div>
+
+                    <div class="lib-filter-group-body">
+                            <div class="lib-genre-section" id="lib-genre-section">
+                                <div class="lib-genre-head">
+                                    <span class="lib-genre-title"><i class="mdi mdi-tag-multiple-outline" aria-hidden="true"></i><span data-i18n="lib_filter_genre">Genre</span></span>
+                                    <span class="lib-genre-count" id="lib-genre-count" hidden></span>
+                                    <button class="lib-filter-clear" type="button" onclick="libFacetSelectAll('genre', false)" data-i18n="lib_filter_clear">Effacer</button>
+                                </div>
+                                <div class="lib-filter-list" id="lib-genre-list"></div>
+                            </div>
+
+                            <div class="lib-side-slider">
+                                <span class="lib-side-slider-label"><i class="mdi mdi-account-group-outline" aria-hidden="true"></i><span data-i18n="lib_filter_age">Tranche d'âge</span></span>
+                                <div class="dual-slider" id="lib-age-slider"></div>
+                                <button class="lib-side-reset" onclick="libAgeReset()" data-i18n-title="lib_filter_clear" data-i18n-aria-label="lib_filter_clear"><i class="mdi mdi-filter-remove"></i></button>
+                            </div>
+                            <div class="lib-side-slider">
+                                <span class="lib-side-slider-label"><i class="mdi mdi-database" aria-hidden="true"></i><span data-i18n="lib_filter_size">Taille</span></span>
+                                <div class="dual-slider" id="lib-size-slider"></div>
+                                <button class="lib-side-reset" onclick="libSizeReset()" data-i18n-title="lib_filter_clear" data-i18n-aria-label="lib_filter_clear"><i class="mdi mdi-filter-remove"></i></button>
+                            </div>
+                            <div class="lib-side-slider">
+                                <span class="lib-side-slider-label"><i class="mdi mdi-star" aria-hidden="true"></i><span data-i18n="lib_filter_rating">Note</span></span>
+                                <div class="dual-slider" id="lib-rating-slider"></div>
+                                <button class="lib-side-reset" onclick="libRatingReset()" data-i18n-title="lib_filter_clear" data-i18n-aria-label="lib_filter_clear"><i class="mdi mdi-filter-remove"></i></button>
+                            </div>
+                            <div class="lib-side-slider">
+                                <span class="lib-side-slider-label"><i class="mdi mdi-calendar-range" aria-hidden="true"></i><span data-i18n="lib_filter_date">Date</span></span>
+                                <div class="dual-slider" id="lib-date-slider"></div>
+                                <button class="lib-side-reset" onclick="libDateReset()" data-i18n-title="lib_filter_clear" data-i18n-aria-label="lib_filter_clear"><i class="mdi mdi-filter-remove"></i></button>
+                            </div>
+                        </div>
                 </aside>
                 <div class="lib-main">
-                    <div id="library-tree"></div>
-                    <div id="library-grid" hidden></div>
-                    <div id="libPosterPreview" class="lib-poster-preview" hidden>
-                        <img id="libPosterPreviewImg" alt="">
-                        <div id="libPosterPreviewMeta" class="lib-poster-preview-meta"></div>
-                    </div>
-                    <div class="lib-legend">
-                        <span class="lib-badge lib-badge--ok"><i class="mdi mdi-check-circle"></i></span> <span data-i18n="lib_valid"></span>
-                        &nbsp;
-                        <span class="lib-badge lib-badge--warn"><i class="mdi mdi-alert"></i></span> <span data-i18n="lib_invalid"></span>
-                    </div>
+                    <div id="library-grid"></div>
                 </div>
             </div>
         </div>
@@ -412,10 +401,7 @@
 
     </div>
 
-    <footer class="app-footer">
-        <span data-i18n="footer_text"></span>
-        <span class="footer-meta">· <a href="https://github.com/Gazz-yniere/Cleanflick" target="_blank">GitHub</a> · v1.0.15</span>
-    </footer>
+    </div>
 </div>
 
 <!-- Modal Recherche -->
@@ -478,21 +464,6 @@
     </div>
 </div>
 
-<!-- Modal Confirm Delete Folder -->
-<div id="confirmDeleteFolderModal" class="modal">
-    <div class="modal-content modal-content--narrow">
-        <div class="modal-header">
-            <h2><i class="mdi mdi-folder-remove"></i> <span data-i18n="lib_delete_folder_title"></span></h2>
-            <button class="close-btn" onclick="closeModal('confirmDeleteFolderModal')">&times;</button>
-        </div>
-        <p style="color:var(--c-text2);margin-bottom:20px;" id="delete-folder-msg"></p>
-        <div style="display:flex;gap:10px;justify-content:flex-end;">
-            <button class="btn btn-secondary" onclick="closeModal('confirmDeleteFolderModal')" data-i18n="picker_cancel"></button>
-            <button class="btn btn-primary" id="confirm-delete-folder-btn"><i class="mdi mdi-delete"></i> <span data-i18n="lib_delete_confirm"></span></button>
-        </div>
-    </div>
-</div>
-
 <!-- Modal Confirmation Renommage Dossier (aperçu avant exécution) -->
 <div id="libRenameConfirmModal" class="modal">
     <div class="modal-content modal-content--rename">
@@ -519,14 +490,8 @@
 <script src="{{ url_for('static', filename='js/files/move.js') }}?v={{ cache_bust }}"></script>
 <script src="{{ url_for('static', filename='js/files/search.js') }}?v={{ cache_bust }}"></script>
 <script src="{{ url_for('static', filename='js/library/library.js') }}?v={{ cache_bust }}"></script>
-<script src="{{ url_for('static', filename='js/library/lib-preview.js') }}?v={{ cache_bust }}"></script>
 <script src="{{ url_for('static', filename='js/library/lib-view.js') }}?v={{ cache_bust }}"></script>
-<script src="{{ url_for('static', filename='js/library/lib-sort.js') }}?v={{ cache_bust }}"></script>
 <script src="{{ url_for('static', filename='js/library/lib-filters.js') }}?v={{ cache_bust }}"></script>
-<script src="{{ url_for('static', filename='js/library/lib-sliders.js') }}?v={{ cache_bust }}"></script>
-<script src="{{ url_for('static', filename='js/library/lib-enrich.js') }}?v={{ cache_bust }}"></script>
-<script src="{{ url_for('static', filename='js/library/lib-durations.js') }}?v={{ cache_bust }}"></script>
-<script src="{{ url_for('static', filename='js/library/lib-actions.js') }}?v={{ cache_bust }}"></script>
 <script src="{{ url_for('static', filename='js/history/history.js') }}?v={{ cache_bust }}"></script>
 <script src="{{ url_for('static', filename='js/config/config.js') }}?v={{ cache_bust }}"></script>
 <script src="{{ url_for('static', filename='js/config/picker.js') }}?v={{ cache_bust }}"></script>

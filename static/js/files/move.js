@@ -191,7 +191,7 @@ function removeFileFromList(filePath) {
 
 async function moveAll() {
     if (moveAllInProgress) return;
-    const toMove = allFiles.filter(file => file?.path && file.filename
+    const toMove = filteredFilesList().filter(file => file?.path && file.filename
         && !pendingMovePaths.has(file.path)
         && !Object.values(activeTransfers).some(transfer => transfer.filePath === file.path));
     if (!toMove.length) { alert(tr('err_no_files')); return; }
@@ -226,4 +226,23 @@ async function moveAll() {
         const remainder = failures.length > 8 ? `\n… ${failures.length - 8} autres` : '';
         alert(`${moved} déplacé(s), ${failures.length} échec(s).\n${details}${remainder}`);
     }
+}
+
+// Déplacement de la sélection : même file à deux workers que moveAll, avec
+// le compteur de lot du pupitre.
+async function moveSelected() {
+    if (moveAllInProgress) return;
+    const files = [...selectedEpisodePaths]
+        .map(path => allFiles.find(f => f.path === path))
+        .filter(file => file?.path && file.filename
+            && !pendingMovePaths.has(file.path)
+            && !Object.values(activeTransfers).some(t => t.filePath === file.path));
+    if (!files.length) return;
+    moveAllInProgress = true;
+    const res = await runBatchQueue(
+        files, f => runMove(f.path, f, f.filename, { silent: true, refreshLibrary: false }),
+        tr('files_moving_progress'));
+    moveAllInProgress = false;
+    refreshLibrary();
+    batchSummary(res, 'moved_count');
 }

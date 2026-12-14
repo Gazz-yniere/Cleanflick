@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-14
+
+### Added
+- **Files row redesign** — each file is now a card row: poster, bold title with year and meta chips (rating, date, runtime, certification, genres), and below it the rename diff — original name (strikethrough, left column) → proposed name (accent, right column), both fully wrapped so nothing is truncated; when the proposal equals the current name only the current name is shown. Round action buttons grouped in a pill on the right.
+- **Row selection and batch operations** — click a row to select it, Shift+click for a range, click the title to select the whole series, plus a select-all button scoped to the current filter; batch rename and batch move run on a two-worker queue with a live `{n}/{t}` progress counter and a failure summary at the end.
+- **Per-file media probe** (`src/mediaprobe.py`) — binary parse of container tracks (resolution, codecs, audio/subtitle languages) merged with tags extracted from the filename as fallback; cached in memory and DB behind a versioned format.
+- **TVDB search hardening** — search merges a complementary query built from the IMDb id carried by the filename and deduplicates results; covered by `tests/test_tvdb_search.py`.
+- **Verification tooling** — `scripts/check_js.py` now delegates to `node --check` per file (authoritative syntax check, no more brace-counting false positives on regexes, divisions or nested templates); screenshots and manual test artifacts live in the gitignored `screenshots/` folder.
+
+### Changed
+- **History and revert refactor** — revert chains are resolved entry by entry (a reverted entry follows the chain to its current position), per-entry statuses (`done`, `reverted`, `missing`, `conflict`, `superseded`, `available`) with a French reason, subtitles grouped on the parent entry, cross-folder moves async with a job id; frontend history cache versioned (`cleanflick_history_cache_v2`).
+- **Library is grid-only** — the grid (`/api/library/flat`) is the sole library view: every sidebar control (search, genre facets, age/size/rating/date sliders, missing / no-meta / duplicates flags, validity, sort, Films/Séries tabs) filters and sorts client-side against the flat list; facets are computed from the flat payload; enrichment patches cards in place; a series rename patches its card over SSE.
+- **Tests** — history suite expanded (revert chains, statuses, subtitles), probe and TVDB-search suites added — **175 tests pass**, ruff clean.
+
+### Removed
+- **Library tree view and everything attached** — view toggle, `#library-tree` container, tree cache (`cleanflick_lib_tree_cache`), expanded-paths persistence, lazy per-folder loading, season groups, per-node missing/upcoming badges, folder delete modal and action, poster hover preview, the `libShowS00` frontend state, and the dead `lib-actions` / `lib-durations` / `lib-enrich` / `lib-preview` / `lib-sliders` / `lib-sort` modules (merged into `library.js`, `lib-filters.js`, `lib-view.js`).
+- **Dead code** — `history.load_history`, `duration.duration_for`, and 10 unreferenced i18n keys across the six languages.
+- **Orphaned endpoints kept for API compatibility** — `/api/library/delete-folder` and `/api/library/missing-batch` no longer have frontend callers but stay available.
+
 ## [1.0.15] - 2026-11-22
 
 ### Added
