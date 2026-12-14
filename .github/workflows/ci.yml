@@ -4,6 +4,9 @@ on:
   push:
     branches: [main, master]
   pull_request:
+  release:
+    types: [published, edited]
+  workflow_dispatch:
 
 jobs:
   lint:
@@ -84,3 +87,48 @@ jobs:
         with:
           name: coverage
           path: coverage.xml
+
+  docker:
+    needs: [lint, frontend, test]
+    # L'image ne se publie que via une release (ou un déclenchement manuel /
+    # build de vérification en PR) — jamais sur un simple push sur main.
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        id: ver
+        run: echo "version=$(grep -oP 'APP_VERSION = \"\K[0-9.]+' src/config.py)" >> "$GITHUB_OUTPUT"
+
+      - name: Login to Docker Hub
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push (release : latest + tag versionné)
+        if: github.event_name == 'release'
+        uses: docker/build-push-action@v5
+        with:
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/cleanflick:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/cleanflick:${{ github.event.release.tag_name }}
+
+      - name: Build and push latest + version (déclenchement manuel, sans release)
+        if: github.event_name == 'workflow_dispatch'
+        uses: docker/build-push-action@v5
+        with:
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/cleanflick:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/cleanflick:${{ steps.ver.outputs.version }}
+
+      - name: Build (PR, pas de push)
+        if: github.event_name == 'pull_request'
+        uses: docker/build-push-action@v5
+        with:
+          push: false
+          tags: cleanflick:pr

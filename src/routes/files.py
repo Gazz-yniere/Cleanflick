@@ -166,6 +166,17 @@ def api_move_progress(job_id):
                         'speed': 0, 'eta': 0, 'elapsed': 0,
                         'error': "Opération de déplacement inconnue",
                         'verified': False, 'source_exists': None, 'target_exists': None}), 404
+    # Worker bloqué (partage réseau mort, thread tué par un redémarrage) : la
+    # progression gèle sans jamais finir — on signale l'arrêt au front au lieu
+    # de laisser le pourcentage figé à jamais.
+    updated = prog.get('updated') or 0
+    if not prog.get('finished') and updated and time.time() - updated > 30:
+        stall_s = int(time.time() - updated)
+        resp = {k: prog.get(k) for k in ('percent', 'copied', 'file_size', 'speed', 'eta', 'elapsed', 'phase')}
+        resp.update({'finished': True, 'verified': False,
+                     'error': f"Déplacement bloqué : aucune activité depuis {stall_s}s "
+                              "(partage réseau inaccessible ou serveur redémarré en pleine copie)"})
+        return jsonify(resp)
     resp = {k: prog.get(k) for k in ('finished', 'percent', 'copied', 'file_size', 'speed', 'eta', 'elapsed', 'error', 'phase', 'new_path', 'new_name', 'verified', 'source_exists', 'target_exists')}
     return jsonify(resp)
 

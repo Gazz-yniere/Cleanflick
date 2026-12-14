@@ -132,6 +132,12 @@ function trackMoveProgress(jobId, filePath, file, newName, options = {}) {
             try {
                 const response = await fetch(`/api/move-progress/${jobId}`);
                 const prog = await response.json();
+                // Job perdu (serveur redémarré en pleine copie) : échec net,
+                // pas dix sondages pour rien.
+                if (response.status === 404) {
+                    fail(prog.error || tr('err_move'));
+                    return;
+                }
                 if (!response.ok) throw new Error(prog.error || `HTTP ${response.status}`);
                 consecutiveErrors = 0;
 

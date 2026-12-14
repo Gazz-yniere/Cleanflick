@@ -26,6 +26,11 @@ def create_app():
     # Initialise l'état partagé (config, scanner, api_handler).
     state.init(config_mod.load_config())
 
+    # Reliquats de déplacements interrompus (worker bloqué, redémarrage en
+    # pleine copie) : aucun job actif au démarrage, les .partial sont orphelins.
+    from ..utils import sweep_orphan_partials
+    sweep_orphan_partials()
+
     # Démarrage des workers de fond (watcher d'entrée + rafraîchissement des caches).
     watcher.start_watcher()
     cache_mod.start_cache_refresh_worker()
