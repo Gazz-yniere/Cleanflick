@@ -314,7 +314,6 @@
 }
 .lib-rename-folder s { color: var(--c-text3); }
 .lib-rename-folder strong { color: var(--c-success); }
-.lib-rename-folder--error { color: var(--c-error); border-color: var(--c-error-bd); background: var(--c-error-soft); }
 .lib-rename-columns {
     display: grid; grid-template-columns: minmax(0, 1fr) 24px minmax(0, 1fr);
     gap: 8px; padding: 0 10px 5px;
@@ -492,7 +491,6 @@
 }
 .lib-detail-casting h4 { margin: 0; }
 .lib-movie-sec p { margin: 0; color: var(--c-text2); line-height: 1.55; font-size: .95em; }
-.lib-movie-cast { color: var(--c-bright); }
 /* Bandeaux « similaires » : de vraies cartes grille (même markup libCardHtml)
    qui se partagent la largeur de la popin — jamais de débordement horizontal :
    chaque carte grandit jusqu'à 200 px puis rétrécit pour que la rangée entière

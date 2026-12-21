@@ -91,3 +91,5 @@
 .cfg-toggle { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
 .cfg-toggle input { margin-top: 3px; accent-color: var(--c-accent); width: 16px; height: 16px; flex-shrink: 0; }
 .cfg-toggle-text .hint { display: block; margin-top: 2px; }
+/* Ligne d'état du rafraîchissement des séries en cours (Paramètres). */
+.ep-refresh-status.ep-refresh-active { color: var(--c-accent); }

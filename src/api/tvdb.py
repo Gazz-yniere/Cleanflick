@@ -1,6 +1,7 @@
 """Client TVDB (tvdb_v4_official) : recherche, détails, épisodes."""
 import re
 import logging
+import threading
 import time
 from typing import Dict, List, Optional
 
@@ -9,6 +10,23 @@ import tvdb_v4_official
 from .. import db
 
 logger = logging.getLogger(__name__)
+
+# Garde-fou de débit : espèce minimale entre deux appels TVDB pour que les
+# rafales (pré-remplissage, warm, renommage, pagination) n'enchaînent pas trop
+# vite et ne déclenchent pas de 429 côté TVDB.
+_TVDB_MIN_INTERVAL = 0.2
+_tvdb_slot_lock = threading.Lock()
+_tvdb_next_slot = [0.0]
+
+
+def _tvdb_throttle():
+    """Attend le prochain créneau TVDB (min _TVDB_MIN_INTERVAL entre appels)."""
+    with _tvdb_slot_lock:
+        now = time.monotonic()
+        slot = max(now, _tvdb_next_slot[0])
+        _tvdb_next_slot[0] = slot + _TVDB_MIN_INTERVAL
+        if slot > now:
+            time.sleep(slot - now)
 
 
 class TVDBAPIHandler:
@@ -135,6 +153,7 @@ class TVDBAPIHandler:
             # existe, est interrogé en complément et dédupliqué par id.
             queries = [title] + ([imdb_id] if imdb_id else [])
             for q in queries:
+                _tvdb_throttle()
                 data = self.client.search(q, type=media_type) or []
                 db.usage_bump('tvdb')
                 for r in data[:50]:
@@ -247,7 +266,9 @@ class TVDBAPIHandler:
                 continue
             try:
                 logger.info(f"[TVDB API] → traduction {media_method} id={media_id} ({code})")
+                _tvdb_throttle()
                 res = getattr(self.client, media_method)(media_id, code)
+                db.usage_bump('tvdb')
                 name = (res or {}).get('name', '')
                 if name:
                     out[code] = name
@@ -270,6 +291,7 @@ class TVDBAPIHandler:
     def get_series_details(self, series_id: int, search_data: Dict = None) -> Dict:
         try:
             logger.info(f"[TVDB API] → détails série id={series_id}")
+            _tvdb_throttle()
             s = self.client.get_series_extended(series_id)
             db.usage_bump('tvdb')
             imdb, tmdb, translations = self._details_ids(series_id, s, search_data or {},
@@ -325,6 +347,7 @@ class TVDBAPIHandler:
     def get_movie_details(self, movie_id: int, search_data: Dict = None) -> Dict:
         try:
             logger.info(f"[TVDB API] → détails film id={movie_id}")
+            _tvdb_throttle()
             m = self.client.get_movie_extended(movie_id)
             db.usage_bump('tvdb')
             wikidata = next((r['id'] for r in (m.get('remoteIds') or []) if r.get('sourceName') == 'Wikidata'), '')
@@ -396,6 +419,7 @@ class TVDBAPIHandler:
                 kwargs = {'season_type': season_type, 'page': current_page}
                 if lang:
                     kwargs['lang'] = lang
+                _tvdb_throttle()
                 result = self.client.get_series_episodes(series_id, **kwargs)
                 db.usage_bump('tvdb')
                 found_season = False
@@ -439,6 +463,7 @@ class TVDBAPIHandler:
         if cached and cached.get('seasons'):
             return cached
         try:
+            _tvdb_throttle()
             s = self.client.get_series_extended(series_id)
             db.usage_bump('tvdb')
             out = []
@@ -454,6 +479,7 @@ class TVDBAPIHandler:
                 year = x.get('year', '')
                 if not poster and sid:
                     try:
+                        _tvdb_throttle()
                         se = self.client.get_season_extended(sid)
                         db.usage_bump('tvdb')
                         poster = se.get('image', '') or ''

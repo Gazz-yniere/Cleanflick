@@ -21,6 +21,7 @@ DEFAULT_CONFIG = {
     "tv_format": "{n} - {s00e00} - {t}",
     "series_folder_format": "{n} ({y}) [tvdbid-{tvdbid}]",
     "cache_refresh_days": 0,
+    "refresh_ongoing_episodes": False,
     "tvdb_episode_order": "auto",
     "show_s00_specials": False,
 }
@@ -65,6 +66,7 @@ def load_config():
     cfg.setdefault('tv_output_path', '/tv_shows')
     cfg.pop('lib_fast_scan', None)
     cfg.setdefault('cache_refresh_days', 0)
+    cfg.setdefault('refresh_ongoing_episodes', False)
     cfg.setdefault('tvdb_episode_order', 'auto')
     cfg.setdefault('series_folder_format', naming.SERIES_FOLDER_DEFAULT)
     cfg.setdefault('show_s00_specials', False)

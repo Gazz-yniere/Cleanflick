@@ -28,18 +28,6 @@ def is_pending(path):
         return path in _MEDIA_DUR_PENDING
 
 
-def _parse_duration_cached(path, mt, sz):
-    """Parse + persistance de la durée ; une durée illisible (None) est aussi
-    mise en cache pour ne pas reparsenter sans fin à chaque refresh."""
-    minutes = mediaduration.get_duration_minutes(path)
-    _MEDIA_DUR_CACHE[(path, mt)] = minutes
-    try:
-        db.media_dur_set(path, minutes, sz, mt)
-    except Exception:
-        pass
-    return minutes
-
-
 def get_duration(path, non_blocking=False):
     """Durée réelle (min) du fichier vidéo, lue en Python pur (Docker-safe),
     mise en cache en mémoire + en base (invalidée si taille/mtime change).
@@ -161,43 +149,3 @@ def _dur_worker_loop():
         with _dur_queue_lock:
             if _MEDIA_DUR_PENDING.get(p) == cur:
                 _MEDIA_DUR_PENDING.pop(p, None)
-
-
-def lib_durations(paths):
-    """Résout les durées (minutes) des fichiers de bibliothèque listés au
-    retour d'un premier affichage en scan rapide. La durée est lue depuis le
-    cache disque (calculée en arrière-plan) ; si absente, le fichier est
-    calculé ici au besoin. Retourne {path: minutes|None|_DUR_UNKNOWN}."""
-    results = {}
-    for p in paths[:300]:
-        if not isinstance(p, str) or not p:
-            continue
-        try:
-            st = os.stat(p)
-            mt, sz = int(st.st_mtime), st.st_size
-            dur = _MEDIA_DUR_CACHE.get((p, mt), _MEDIA_DUR_CACHE_KEY)
-            if dur is _MEDIA_DUR_CACHE_KEY:
-                cached = db.media_dur_get(p)
-                if cached and cached.get('size') == sz and cached.get('mtime') == mt:
-                    dur = cached.get('minutes')
-                elif p in _MEDIA_DUR_PENDING:
-                    # Déjà dans la file de calcul en arrière-plan : on ne rejoue
-                    # pas le parse ici, le prochain tour de polling verra la valeur.
-                    dur = None
-                else:
-                    dur = _parse_duration_cached(p, mt, sz)
-                _MEDIA_DUR_CACHE[(p, mt)] = dur
-            if dur is not None:
-                results[p] = dur
-                _MEDIA_DUR_GIVINGUP.pop(p, None)
-            elif p not in _MEDIA_DUR_PENDING:
-                # Pas encore prêt : après quelques tours de polling on renonce
-                # (le frontend lève le spinner ; le fichier sera repassé au
-                # prochain chargement de la liste plutôt que d'attendre éternel).
-                n = _MEDIA_DUR_GIVINGUP.get(p, 0) + 1
-                _MEDIA_DUR_GIVINGUP[p] = n
-                if n >= _DUR_GIVEUP_MAX:
-                    results[p] = _DUR_UNKNOWN
-        except Exception:
-            continue
-    return results

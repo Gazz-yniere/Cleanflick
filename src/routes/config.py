@@ -20,11 +20,20 @@ def api_get_config():
     return jsonify(safe)
 
 
+@bp.route('/api/config/episode-refresh', methods=['GET'])
+@login_required
+def api_episode_refresh_status():
+    """État du rafraîchissement des séries en cours (ligne dans Paramètres)."""
+    from .. import cache
+    return jsonify(cache.episode_refresh_status())
+
+
 @bp.route('/api/config', methods=['POST'])
 @login_required
 def api_set_config():
     cfg = state.config
     d = request.json
+    old_roots = ((cfg or {}).get('_movie_output_path'), (cfg or {}).get('_tv_output_path'))
     for key, val in d.items():
         if key in ('movie_path', 'tv_path'):
             if val:
@@ -42,11 +51,27 @@ def api_set_config():
                 cfg[key] = max(0, int(val))
             except (TypeError, ValueError):
                 cfg[key] = 0
+        elif key == 'refresh_ongoing_episodes':
+            cfg[key] = bool(val)
         else:
             cfg[key] = val
     save_config(cfg)
     state.init(load_config())
+    # Un chemin de bibliothèque qui change : les séries du nouveau dossier ne
+    # sont pas encore en cache d'épisodes. On relance donc, en fond comme au
+    # démarrage, la recherche TVDB des épisodes — ajout seul, aucun nettoyage.
+    new_roots = (state.config.get('_movie_output_path'), state.config.get('_tv_output_path'))
+    if new_roots != old_roots:
+        _repopulate_libraries()
     return jsonify({"success": True, "message": "Configuration sauvegardée"})
+
+
+def _repopulate_libraries():
+    """Relance en arrière-plan la recherche TVDB des épisodes. Ajout seul :
+    aucun nettoyage — la base agrège les séries même quand le chemin change."""
+    import threading
+    from .. import library as library_mod
+    threading.Thread(target=library_mod.ensure_library_series_episodes, daemon=True).start()
 
 
 @bp.route('/api/test-keys', methods=['POST'])

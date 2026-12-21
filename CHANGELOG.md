@@ -1,7 +1,5 @@
 # Changelog
 
-## [Unreleased]
-
 ## [1.1.0] - 2026-12-14
 
 ### Added
@@ -11,6 +9,19 @@
 - **TVDB search hardening** — search merges a complementary query built from the IMDb id carried by the filename and deduplicates results; covered by `tests/test_tvdb_search.py`.
 - **Verification tooling** — `scripts/check_js.py` now delegates to `node --check` per file (authoritative syntax check, no more brace-counting false positives on regexes, divisions or nested templates); screenshots and manual test artifacts live in the gitignored `screenshots/` folder.
 - **Robust moves** — the copy runs through a verified temp file with three bounded retries (backoff 2 s / 4 s) on SMB hiccups; a stalled worker (dead network share, server restart mid-copy) is reported as an error after 30 s of inactivity instead of freezing the progress display; orphan `.partial` leftovers are purged at startup and before every move; a temp file vanishing mid-copy yields a clear message instead of a cryptic ENOENT; the percentage stays live during retries.
+- **Ongoing-refresh status line** — Paramètres → utilisation API now shows a readable line for the weekly ongoing-series refresh: idle, « en cours… n/total » (accented while running), last-run date, or error. Backed by `GET /api/config/episode-refresh`; polled only while the Paramètres tab is open.
+
+### Fixed
+- **Ongoing-series episode lists now refresh** — the cached TVDB episode list never expired on its own, and the background cache worker returned it as-is instead of re-fetching it, so a still-airing season kept its old episode count. `tvdb_series_episodes` gains `force=True`; a dedicated setting `refresh_ongoing_episodes` (off by default) makes the worker re-query, once a week and only for series whose cached TVDB status is not `Ended`, so an ongoing season picks up new episodes while ended series cost nothing. The weekly pass has no per-pass cap, so one wake of an on-demand server refreshes every ongoing series. Covered by `tests/test_library.py`.
+- **Changing a library path re-runs the search** — editing `movie_output_path` / `tv_output_path` (or the input) left the new folder's series without an episode cache, so the grid showed no « x/y épisodes ». The config handler now re-launches the background TVDB episode prefill whenever a library root changes — add-only, no cleanup. Covered by `tests/test_app.py`.
+- **The series cache is never cleaned** — per request, the base only ever aggregates series: `purge_stale_cache` no longer prunes `series_meta_cache` / `series_episodes_cache` when a series folder leaves a library root, so moving or repointing a folder never drops series you still track. Covered by `tests/test_app.py`.
+- **« Manquants » filter no longer blank for minutes after a path change** — the 5-minute in-memory episode memo pinned an empty list for series whose cache hadn't been filled yet, so right after repointing a folder every series read `ep_total = 0` and the filter matched nothing. Empty results are no longer memoised, so the filter picks up each series as the prefill caches it (next 15 s rebuild). Covered by `tests/test_app.py`.
+- **TBA / upcoming episodes are visible on grid cards** — the yellow « N à venir » badge only appeared when a series also had missing episodes, so a season with all aired episodes owned plus a not-yet-aired (TBA) one hid it behind a tint and a tooltip. The badge now shows whenever there is an upcoming episode; it stays « à venir » (never falsely « manquant ») and turns into a missing count once its air date passes.
+- **« Manquants » filter now also covers unfinished series** — per request, « manquants » means « il me manque des épisodes de cette série », qu'il s'agisse d'épisodes déjà sortis absents du disque ou d'épisodes à venir (série pas finie). The filter now keeps a series when it has aired-missing episodes OR upcoming episodes, so a complete-but-still-airing series like Miraculous (162/162 + 1 TBA) shows up; the card still tells them apart (red = déjà sortis manquants, yellow = à venir).
+- **Restart no longer re-queries already-cached series** — the startup episode prefill re-fetched every series on each boot (and the auto-order path even fired several TVDB calls per series), even right after a refresh. The prefill now only fills caches that are still empty; updates belong to the weekly worker (`force=True`). Covered by `tests/test_library.py`.
+- **Series detail now reflects the current episode list** — the pre-built series detail (popin) was cached 6 h and never invalidated when the episode list changed, so a season gained episodes (E07 present, E08 à venir) yet the popin kept showing the old shorter list. `series_episodes_set` now drops the stale detail, and the detail endpoint rebuilds it when the episode cache is newer. Covered by `tests/test_app.py`.
+- **TVDB requests are throttled** — bursts (startup pre-warm, warm-series, series rename, episode paging) fired TVDB calls back-to-back and could trip a 429 on long series. A minimum 0.2 s slot between TVDB calls, plus 0.1 s between media-worker items, now spaces them out.
+- **TVDB usage counter is exact** — TVDB translation and overview calls bypassed `usage_bump`, so the « TVDB x/50000 » counter under-counted; they are now counted.
 
 ### Changed
 - **History and revert refactor** — revert chains are resolved entry by entry (a reverted entry follows the chain to its current position), per-entry statuses (`done`, `reverted`, `missing`, `conflict`, `superseded`, `available`) with a French reason, subtitles grouped on the parent entry, cross-folder moves async with a job id; frontend history cache versioned (`cleanflick_history_cache_v2`).
@@ -21,6 +32,7 @@
 - **Library tree view and everything attached** — view toggle, `#library-tree` container, tree cache (`cleanflick_lib_tree_cache`), expanded-paths persistence, lazy per-folder loading, season groups, per-node missing/upcoming badges, folder delete modal and action, poster hover preview, the `libShowS00` frontend state, and the dead `lib-actions` / `lib-durations` / `lib-enrich` / `lib-preview` / `lib-sliders` / `lib-sort` modules (merged into `library.js`, `lib-filters.js`, `lib-view.js`).
 - **Dead code** — `history.load_history`, `duration.duration_for`, and 10 unreferenced i18n keys across the six languages.
 - **Orphaned endpoints kept for API compatibility** — `/api/library/delete-folder` and `/api/library/missing-batch` no longer have frontend callers but stay available.
+- **Dead code (audit pass)** — `_EID_CLUSTER` (mediaduration), `.lib-movie-cast` and `.lib-rename-folder--error` (library.css), the orphan routes `/api/lib-durations` and `/api/library/enrich-episodes`, and `duration.lib_durations` / `_parse_duration_cached` (dead once their only caller went).
 
 ## [1.0.15] - 2026-11-22
 

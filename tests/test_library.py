@@ -151,6 +151,64 @@ def test_rename_subtitles_orphan_multi_episode(tmp_path):
     assert not sub.exists()
 
 
+def test_tvdb_series_episodes_force_refetches_fresh_cache(tmp_db, monkeypatch):
+    """Le cache d'épisodes ne périme jamais de lui-même : force=True relance la
+    requête TVDB même sur une liste fraîche (cas du worker de rafraîchissement)."""
+    from types import SimpleNamespace
+
+    from src import db, state
+
+    db.series_episodes_set('123', {
+        'episodes': [{'s': 7, 'e': 1, 'title': 'Ancien'}], 'order': 'default',
+    })
+    calls = []
+
+    def get_series_episodes(series_id, season_type):
+        calls.append(season_type)
+        return {'episodes': [
+            {'s': 7, 'e': 1, 'title': 'Nouveau 1'},
+            {'s': 7, 'e': 2, 'title': 'Nouveau 2'},
+        ]}
+
+    monkeypatch.setattr(state, 'config', {'tvdb_episode_order': 'auto'})
+    monkeypatch.setattr(state, 'api_handler', SimpleNamespace(get_series_episodes=get_series_episodes))
+
+    episodes = library.tvdb_series_episodes('123', force=True)
+
+    assert calls == ['default']
+    assert [e['title'] for e in episodes] == ['Nouveau 1', 'Nouveau 2']
+    assert db.series_episodes_get('123')['episodes'] == episodes
+
+
+def test_cache_refresh_series_episodes_forces_refetch(tmp_db, monkeypatch):
+    """Le worker re-récupère bien la liste d'une série en cours avec force=True
+    (sans force, tvdb_series_episodes renverrait le cache tel quel)."""
+    from src import cache, db, library
+
+    db.series_meta_set('123', '', {'status': 'Continuing'})
+    calls = []
+    monkeypatch.setattr(library, 'tvdb_series_episodes',
+                        lambda series_id, force=False: calls.append((series_id, force)))
+
+    cache._refresh_series_episodes('123')
+
+    assert calls == [('123', True)]
+
+
+def test_cache_refresh_series_episodes_skips_ended(tmp_db, monkeypatch):
+    """Une série terminée (statut TVDB 'Ended') n'est jamais re-quêtée."""
+    from src import cache, db, library
+
+    db.series_meta_set('456', '', {'status': 'Ended'})
+    calls = []
+    monkeypatch.setattr(library, 'tvdb_series_episodes',
+                        lambda series_id, force=False: calls.append((series_id, force)))
+
+    cache._refresh_series_episodes('456')
+
+    assert calls == []
+
+
 def test_rename_subtitles_other_episode_untouched(tmp_path):
     """Le SRT d'un autre épisode du même dossier n'est pas touché."""
     d = tmp_path / 'series'

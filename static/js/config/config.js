@@ -43,6 +43,8 @@ function loadConfig() {
             ['tvdb_api_key','omdb_api_key','movie_format','tv_format','series_folder_format','input_path','movie_output_path','tv_output_path','cache_refresh_days'].forEach(k => setVal(k, data[k] ?? ''));
             const s00 = document.getElementById('show_s00_specials');
             if (s00) s00.checked = data.show_s00_specials === true;
+            const roe = document.getElementById('refresh_ongoing_episodes');
+            if (roe) roe.checked = data.refresh_ongoing_episodes === true;
             const mf = localStorage.getItem('cleanflick_movie_format');
             const tf = localStorage.getItem('cleanflick_tv_format');
             const sf = localStorage.getItem('cleanflick_series_folder_format');
@@ -53,6 +55,26 @@ function loadConfig() {
             globalConfig.tv_format    = getVal('tv_format')    || globalConfig.tv_format;
             globalConfig.series_folder_format = getVal('series_folder_format') || globalConfig.series_folder_format;
         });
+}
+
+function renderEpisodeRefreshStatus() {
+    const el = document.getElementById('episode-refresh-status');
+    if (!el) return;
+    fetch('/api/config/episode-refresh').then(r => r.json()).then(s => {
+        if (s.running) {
+            el.textContent = t('cfg_ep_refresh_running') + ' ' + s.done + '/' + s.total;
+            el.classList.add('ep-refresh-active');
+        } else if (s.last_error) {
+            el.textContent = t('cfg_ep_refresh_error') + ' ' + s.last_error;
+            el.classList.remove('ep-refresh-active');
+        } else if (s.last_run) {
+            el.textContent = t('cfg_ep_refresh_last') + ' ' + new Date(s.last_run * 1000).toLocaleString();
+            el.classList.remove('ep-refresh-active');
+        } else {
+            el.textContent = t('cfg_ep_refresh_idle');
+            el.classList.remove('ep-refresh-active');
+        }
+    }).catch(() => { el.textContent = ''; });
 }
 
 function initConfigAutoSave() {
@@ -78,6 +100,16 @@ function initConfigAutoSave() {
     document.getElementById('show_s00_specials')?.addEventListener('change', e => {
         scheduleSaveConfigField('show_s00_specials', e.target.checked);
     });
+    document.getElementById('refresh_ongoing_episodes')?.addEventListener('change', e => {
+        scheduleSaveConfigField('refresh_ongoing_episodes', e.target.checked);
+    });
+    // Ligne d'état du rafraîchissement des séries en cours : sondée seulement
+    // quand l'onglet Paramètres est ouvert (pas de requête en arrière-plan).
+    renderEpisodeRefreshStatus();
+    setInterval(() => {
+        const sec = document.getElementById('config');
+        if (sec && sec.classList.contains('active')) renderEpisodeRefreshStatus();
+    }, 5000);
 }
 
 function testKeys(service) {

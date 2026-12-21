@@ -1,7 +1,6 @@
 import sqlite3
 import json
 import os
-import re
 import time
 from contextlib import contextmanager
 
@@ -679,6 +678,21 @@ def series_episodes_get(series_id: str, max_age: int = None):
 
 def series_episodes_set(series_id: str, data: dict):
     _series_cache_set('series_episodes_cache', series_id, data)
+    # Le détail de série dépend de la liste d'épisodes : on l'invalide pour
+    # qu'il soit reconstruit, sinon la popin garde l'ancienne liste (6 h).
+    with _conn() as conn:
+        conn.cursor().execute('DELETE FROM series_detail_cache WHERE tvdb_id = ?', (str(series_id),))
+        conn.commit()
+
+
+def series_episodes_loaded_at(series_id: str):
+    """Horodatage du cache d'épisodes (None si absent) ; sert à juger si un
+    détail de série est plus vieux que la liste d'épisodes qui le compose."""
+    with _conn() as conn:
+        cur = conn.cursor()
+        cur.execute('SELECT loaded_at FROM series_episodes_cache WHERE series_id = ?', (str(series_id).lower(),))
+        r = cur.fetchone()
+    return r['loaded_at'] if r else None
 
 
 def series_seasons_get(series_id: str, max_age: int = None):
@@ -898,24 +912,16 @@ def purge_stale_cache(roots=None) -> dict:
         if dead_fkeys:
             cur.executemany('DELETE FROM file_search_cache WHERE fkey = ?', [(k,) for k in dead_fkeys])
         out['file_search_cache'] = len(dead_fkeys)
-        # ── series : tvdb ids disparus des bibliothèques ──
-        live_ids = set()
+        # ── series : jamais purgées. La base agrège les séries au fil de
+        # l'eau ; changer le dossier d'une bibliothèque ajoute, n'efface pas.
         scanned_dirs = 0
         for root in (roots or []):
             if not root or not os.path.isdir(root):
                 continue
-            for dirpath, dirnames, _filenames in os.walk(root):
+            for _dirpath, _dirnames, _filenames in os.walk(root):
                 scanned_dirs += 1
-                for d in dirnames:
-                    m = re.search(r'\[tvdbid-(\d+)\]', d, re.I)
-                    if m:
-                        live_ids.add(m.group(1).lower())
-        for table, col in (('series_meta_cache', 'tvdb_id'), ('series_episodes_cache', 'series_id')):
-            cur.execute(f'SELECT {col} FROM {table}')
-            stale = [r[0] for r in cur.fetchall() if str(r[0]).strip().lower() not in live_ids]
-            if stale:
-                cur.executemany(f'DELETE FROM {table} WHERE {col} = ?', [(k,) for k in stale])
-            out[table] = len(stale)
+        out['series_meta_cache'] = 0
+        out['series_episodes_cache'] = 0
         # ── durées + tailles de dossiers : chemins morts ──
         for table in ('media_duration_cache', 'media_probe_cache', 'folder_size_cache'):
             cur.execute(f'SELECT path FROM {table}')

@@ -329,16 +329,20 @@ _SERIES_EP_MEM_TTL = 300
 
 def _series_episodes_memo(series_id):
     """Liste d'épisodes depuis le cache BDD uniquement (0 requête TVDB),
-    mémoïsée 5 min en mémoire."""
+    mémoïsée 5 min en mémoire. Un résultat VIDE n'est pas mémorisé : tant que
+    le pré-remplissage n'a pas encore écrit une série, on relit la base à
+    chaque reconstruction (15 s) au lieu de la bloquer « vide » 5 min — sinon
+    le filtre « manquants » ne montre rien après un changement de dossier."""
     now = time.time()
     m = _SERIES_EP_MEM.get(series_id)
     if m and now - m[0] < _SERIES_EP_MEM_TTL:
         return m[1]
     eps = library.series_episodes_cached(series_id) or []
-    _SERIES_EP_MEM[series_id] = (now, eps)
-    if len(_SERIES_EP_MEM) > 1000:
-        _SERIES_EP_MEM.clear()
+    if eps:
         _SERIES_EP_MEM[series_id] = (now, eps)
+        if len(_SERIES_EP_MEM) > 1000:
+            _SERIES_EP_MEM.clear()
+            _SERIES_EP_MEM[series_id] = (now, eps)
     return eps
 
 
@@ -1411,6 +1415,14 @@ def api_library_series(tvdb_id):
 
     cached = db.series_detail_get(tvdb_id)
     if cached and cached['folder'] == path:
+        ep_at = db.series_episodes_loaded_at(tvdb_id)
+        # Détail plus vieux que la liste d'épisodes qui le compose → on le
+        # reconstruit tout de suite (cas rare : épisodes viennent d changer).
+        if ep_at is not None and ep_at > cached['loaded_at']:
+            with _series_detail_lock(tvdb_id):
+                data = _build_series_detail(tvdb_id, path, show_s00)
+            db.series_detail_set(tvdb_id, path, data)
+            return jsonify(data)
         if time.time() - cached['loaded_at'] < _SERIES_DETAIL_TTL:
             return jsonify(cached['data'])
         _queue_series_detail_rebuild(tvdb_id, path)
@@ -1516,6 +1528,7 @@ def _fetch_tvdb_overview(tvdb_id, lang, kind):
               else handler.client.get_movie_translation)
     try:
         res = method(int(tvdb_id), code)
+        db.usage_bump('tvdb')
     except Exception:
         return ''
     if not res:
@@ -1561,19 +1574,6 @@ def api_library_movie(imdb_id):
         'genre': _clean('Genre'),
         'year': _clean('Year'),
     })
-
-
-@bp.route('/api/lib-durations', methods=['POST'])
-@login_required
-def api_lib_durations():
-    """Renvoie les durées (en minutes) des fichiers de bibliothèque listés au
-    retour d'un premier affichage en scan rapide. La durée est lue depuis le
-    cache disque (calculée en arrière-plan sur le serveur) ; si absente, le
-    fichier est calculé ici au besoin (1er accès lent, ensuite vite)."""
-    d = request.json or {}
-    paths = d.get('paths') or []
-    results = duration.lib_durations(paths)
-    return jsonify({'results': results})
 
 
 @bp.route('/api/library/enrich', methods=['POST'])
@@ -1637,60 +1637,6 @@ def api_library_enrich():
         })
     if clean or (d.get('tvdb_ids') or []):
         logger.info(f"[Enrich] bibliothèque : {len(clean)} film(s) + {len(d.get('tvdb_ids') or [])} série(s) → {len(results)} résultat(s) enrichi(s)")
-    return jsonify({'results': results})
-
-
-@bp.route('/api/library/enrich-episodes', methods=['POST'])
-@login_required
-def api_library_enrich_episodes():
-    """Enrichit les épisodes (note/durée/date OMDb) des dossiers séries affichés.
-    Payload: { series: [ { tvdbid, imdb?, title?, year?, episodes: ["S01E02", ...] } ] }
-    L'ID IMDb est résolu via TVDB si absent (1 requête par série, mis en cache).
-    Chaque épisode absent du cache OMDb coûte 1 requête OMDb (quota géré)."""
-    d = request.json or {}
-    results = {}
-
-    def _od_clean(value):
-        value = (value or '').strip()
-        return '' if value == 'N/A' else value
-
-    for s in (d.get('series') or [])[:50]:
-        tvdb_id = str(s.get('tvdbid') or '').strip().lower()
-        imdb = str(s.get('imdb') or '').strip().lower()
-        title = s.get('title') or ''
-        year = s.get('year') or None
-        if not imdb and tvdb_id:
-            imdb = omdb.series_imdb_cached(tvdb_id)
-        if not imdb:
-            continue
-        out = {}
-        for label in (s.get('episodes') or [])[:100]:
-            m = re.match(r'^[Ss](\d{1,2})[Ee](\d{1,3})$', str(label).strip())
-            if not m:
-                continue
-            sn, en = int(m.group(1)), int(m.group(2))
-            ekey = f"{imdb}:y{year}:s{sn:02d}e{en:02d}"
-            ed = db.omdb_episode_get(ekey)
-            if not ed:
-                omdb.fetch_omdb_episode(imdb, title, year, sn, en)
-                ed = db.omdb_episode_get(ekey)
-            if not ed:
-                continue
-            rating = _od_clean(ed.get('imdbRating'))
-            runtime = _od_clean(ed.get('Runtime'))
-            released = _od_clean(ed.get('Released'))
-            if not (rating or runtime or released):
-                continue
-            out[label.upper()] = {
-                'rating': rating,
-                'runtime': runtime,
-                'date': omdb.omdb_date(released),
-            }
-        if out:
-            results[tvdb_id or imdb] = out
-    series_list = (d.get('series') or [])[:50]
-    if series_list:
-        logger.info(f"[Enrich épisodes] {len(series_list)} série(s), {sum(len(r) for r in results.values())} épisode(s) enrichi(s) sur {sum(len(s.get('episodes') or []) for s in series_list)} demandé(s)")
     return jsonify({'results': results})
 
 

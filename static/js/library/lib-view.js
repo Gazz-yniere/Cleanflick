@@ -122,8 +122,13 @@ function libGridItemVisible(item) {
         else if (meta.year) y = parseInt(meta.year, 10) || -1;
         if (y < libDateRange[0] || y > libDateRange[1]) return false;
     }
-    if (libMissingOnly && !(item.type === 'series' && item.ep_present != null && item.ep_total > 0
-        && item.ep_present < item.ep_total)) return false;
+    // « Manquants » = la série n'est pas complète : il manque des épisodes
+    // déjà sortis (ep_present < ep_total) OU il en reste à venir (ep_upcoming,
+    // série pas finie). Les deux cas comptent ; la carte distingue rouge
+    // (déjà sortis manquants) et jaune (à venir).
+    if (libMissingOnly && !(item.type === 'series'
+        && ((item.ep_present != null && item.ep_total > 0 && item.ep_present < item.ep_total)
+            || item.ep_upcoming > 0))) return false;
     if (libNoMetaOnly || libDupOnly) {
         const f = _gridFlags ? _gridFlags.get(item.path) : null;
         if (libNoMetaOnly && !(f && f.noMeta)) return false;
@@ -163,7 +168,7 @@ function libCardDecor(item, tvdb, opts = {}) {
             // Rouge = manquant ; jaune = à venir (TBA) ; les deux = rouge + jaune.
             const cls = (pp < tt) ? ' lib-card-count--missing' : ((up > 0) ? ' lib-card-count--upcoming' : '');
             let counts = `<span class="lib-card-count${cls}" title="${pp}/${tt} ${tr('lib_episodes')}${up > 0 ? ` · ${up} à venir` : ''}">${pp}/${tt}</span>`;
-            if (pp < tt && up > 0) counts += `<span class="lib-card-count lib-card-count--upcoming" title="${up} ${tr('lib_episodes')} à venir">${up} <i class="mdi mdi-clock-outline"></i></span>`;
+            if (up > 0) counts += `<span class="lib-card-count lib-card-count--upcoming" title="${up} ${tr('lib_episodes')} à venir">${up} <i class="mdi mdi-clock-outline"></i></span>`;
             left = `<span class="lib-card-counts">${counts}</span>`;
         } else if (item.valid === false) {
             left = `<span class="lib-badge lib-badge--warn lib-card-badge"><i class="mdi mdi-alert"></i></span>`;

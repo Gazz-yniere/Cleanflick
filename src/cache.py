@@ -74,6 +74,10 @@ _MEDIA_QUEUE = {}
 _MEDIA_QUEUE_LOCK = threading.Lock()
 _MEDIA_WORKER = None
 _SERIES_QUEUE = set()
+# Espacement entre deux éléments traités par le worker média : évite que le
+# préchauffage (et la relance après coupure de quota OMDb) n'enchaîne les
+# appels API dos-à-dos.
+_MEDIA_ITEM_SPACING = 0.1
 
 
 def enqueue_media_files(paths, include_cached=False):
@@ -213,11 +217,13 @@ def _media_worker_loop():
                 omdb.ensure_series_omdb(series_id)
             except Exception as e:
                 logger.warning(f"Series metadata preload failed for {series_id}: {e}")
+            time.sleep(_MEDIA_ITEM_SPACING)
             continue
         try:
             _process_media_item(item)
         except Exception as e:
             logger.warning(f"Media metadata preload failed for {item.get('path')}: {e}")
+        time.sleep(_MEDIA_ITEM_SPACING)
 
 
 def _schedule_omdb_quota_retry():
@@ -398,15 +404,38 @@ def _refresh_details(kind, cid):
         pass
 
 
+# Cadence du rafraîchissement dédié des séries en cours : une fois par semaine.
+_ONGOING_EPISODE_REFRESH_DAYS = 7
+
+# État du rafraîchissement dédié des séries en cours, lu par la ligne
+# « Paramètres → utilisation API » pour savoir si quelque chose tourne.
+_episode_refresh_status = {
+    'running': False, 'total': 0, 'done': 0, 'current': '',
+    'last_run': 0, 'last_error': '',
+}
+
+
+def episode_refresh_status():
+    """Copie de l'état du rafraîchissement des séries en cours (pour l'UI)."""
+    return dict(_episode_refresh_status)
+
+
 def _refresh_series_episodes(series_id):
+    """Re-récupère la liste d'épisodes d'une série (1 requête TVDB, force=True).
+
+    Une série terminée (statut TVDB 'Ended', lu dans le cache — aucune requête
+    de plus) n'aura jamais de nouvel épisode : elle est ignorée."""
     try:
-        rows = db.refresh_due('series_episodes_cache', _refresh_days(), now=time.time())
+        meta = db.series_meta_get(str(series_id)) or {}
+        status = str((meta.get('data') or {}).get('status') or '').lower()
     except Exception:
-        return
-    if str(series_id).lower() not in rows:
+        status = ''
+    if status == 'ended':
         return
     from .library import tvdb_series_episodes
-    tvdb_series_episodes(series_id)
+    # force=True : la liste en cache serait renvoyée telle quelle (aucune
+    # date d'expiration), sans quoi le rafraîchissement ne ferait rien.
+    tvdb_series_episodes(series_id, force=True)
 
 
 def _refresh_omdb(imdb_id):
@@ -458,7 +487,6 @@ def start_cache_refresh_worker():
             ('search_cache', _refresh_search_key),
             ('file_search_cache', _refresh_file_cache),
             ('details_cache', _refresh_details_cid),
-            ('series_episodes_cache', _refresh_series_episodes),
             ('omdb_cache', _refresh_omdb),
             ('omdb_episode_cache', _refresh_omdb_episode),
             ('series_meta_cache', _refresh_series_meta),
@@ -473,6 +501,33 @@ def start_cache_refresh_worker():
                             refresh(key)
                 except Exception as e:
                     logger.warning(f"Cache refresh worker error: {e}")
+            # Séries en cours : liste d'épisodes re-récupérée une fois par
+            # semaine (option dédiée), jamais pour une série terminée — cela
+            # limite les requêtes TVDB aux seules séries qui grandissent.
+            # Pas de plafond par passage : la cadence de 7 jours borne déjà le
+            # total hebdomadaire, et le filtre « Ended » dans
+            # _refresh_series_episodes ne laisse passer que les séries en cours.
+            # Important pour un serveur allumé à la demande : un seul réveil
+            # doit pouvoir rafraîchir toutes les séries en cours.
+            if state.config.get('refresh_ongoing_episodes'):
+                st = _episode_refresh_status
+                try:
+                    keys = db.refresh_due('series_episodes_cache', _ONGOING_EPISODE_REFRESH_DAYS)
+                    st['running'] = True
+                    st['total'] = len(keys)
+                    st['done'] = 0
+                    st['current'] = ''
+                    st['last_error'] = ''
+                    for key in keys:
+                        st['current'] = str(key)
+                        _refresh_series_episodes(key)
+                        st['done'] += 1
+                    st['running'] = False
+                    st['last_run'] = int(time.time())
+                except Exception as e:
+                    st['running'] = False
+                    st['last_error'] = str(e)
+                    logger.warning(f"Ongoing episodes refresh error: {e}")
             _schedule_omdb_quota_retry()
             time.sleep(300)
 

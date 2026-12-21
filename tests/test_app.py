@@ -89,8 +89,29 @@ def test_cache_purge_removes_orphans(app_client, tmp_path, monkeypatch):
     assert db.meta_get('last_cache_purge', 0) not in (None, '', 0), 'purge pas terminée'
 
     assert db.file_cache_get('dead') is None
+    # Les séries ne sont jamais purgées : la base agrège, même hors dossier.
     assert db.series_meta_get('111') is not None
-    assert db.series_meta_get('222') is None
+    assert db.series_meta_get('222') is not None
+
+
+def test_cache_purge_keeps_series_when_root_unreachable(app_client, tmp_path, monkeypatch):
+    """Un changement de chemin vers un dossier injoignable/vide ne doit pas
+    vider le cache des séries (sinon « tout supprimer en base »)."""
+    from src import db, state
+    import time as _time
+
+    state.config['_movie_output_path'] = str(tmp_path / 'out' / 'movies')   # absent
+    state.config['_tv_output_path'] = str(tmp_path / 'out' / 'tv')          # absent
+    db.series_meta_set('111', 'tt111', {'id': '111'})
+    db.series_episodes_set('111', {'episodes': [{'s': 1, 'e': 1, 'title': 'P'}]})
+
+    app_client.post('/api/cache/purge', json={'force': True})
+    deadline = _time.time() + 10
+    while _time.time() < deadline and db.meta_get('last_cache_purge', 0) in (None, '', 0):
+        _time.sleep(0.1)
+
+    assert db.series_meta_get('111') is not None
+    assert db.series_episodes_get('111') is not None
 
 
 def test_ensure_series_omdb_dedupes(tmp_db, monkeypatch):
@@ -395,6 +416,29 @@ def test_api_config_get_post(app_client):
     assert app_client.get('/api/config').get_json()['movie_format'] == '{n} ({y}) [imdbid-{imdb}]'
 
 
+def test_api_episode_refresh_status(app_client):
+    """La ligne d'état des séries en cours expose un état lisible (repos par défaut)."""
+    r = app_client.get('/api/config/episode-refresh')
+    assert r.status_code == 200
+    s = r.get_json()
+    assert s['running'] is False
+    assert 'last_run' in s and 'last_error' in s and 'total' in s
+
+
+def test_api_config_path_change_triggers_repopulation(app_client, monkeypatch):
+    """Changer un chemin de bibliothèque relance la recherche épisodes + purge ;
+    changer autre chose (format) ne relance rien."""
+    from src.routes import config as config_route
+    calls = []
+    monkeypatch.setattr(config_route, '_repopulate_libraries', lambda: calls.append(True))
+    cfg = app_client.get('/api/config').get_json()
+    app_client.post('/api/config', json={**cfg, 'movie_format': '{n} ({y})'})
+    assert calls == []
+    r = app_client.post('/api/config', json={**cfg, 'tv_output_path': '/nouveau/chemin'})
+    assert r.status_code == 200
+    assert calls == [True]
+
+
 def test_library_fast_render_skips_recursive_tv_work(app_client, tmp_path, monkeypatch):
     from src import library as library_mod
     from src.routes import library as library_route
@@ -552,6 +596,34 @@ def test_api_library_series_detail(app_client, tmp_path, monkeypatch):
     assert s2['episodes'][0]['state'] == 'upcoming'
     files01 = s1['episodes'][0]['files']
     assert files01 and files01[0]['name'].endswith('.mkv')
+
+
+def test_series_episodes_memo_does_not_pin_empty(app_client):
+    """Une série dont le cache d'épisodes est encore vide ne doit pas être
+    mémorisée « vide » : dès que le pré-remplissage l'écrit, la lecture
+    suivante la voit. Sinon le filtre « manquants » reste vide ~5 min après
+    un changement de dossier (le mémo épingle [] pour toute sa TTL)."""
+    from src import db
+    from src.routes import library as lib_routes
+
+    lib_routes._SERIES_EP_MEM.clear()
+    assert lib_routes._series_episodes_memo('999') == []
+    assert '999' not in lib_routes._SERIES_EP_MEM  # vide non mémorisé
+
+    db.series_episodes_set('999', {'episodes': [{'s': 1, 'e': 1, 'airdate': '2020-01-01'}]})
+    assert len(lib_routes._series_episodes_memo('999')) == 1  # relit la base
+    lib_routes._SERIES_EP_MEM.clear()
+
+
+def test_series_episodes_set_invalidates_series_detail(app_client):
+    """Mettre à jour la liste d'épisodes invalide le détail de série pré-calculé :
+    sinon la popin détail garde l'ancienne liste pendant 6 h (épisodes manquants
+    ou à venir invisibles)."""
+    from src import db
+    db.series_detail_set('302218', r'\\x\Miraculous [tvdbid-302218]', {'seasons': []})
+    assert db.series_detail_get('302218') is not None
+    db.series_episodes_set('302218', {'episodes': [{'s': 7, 'e': 8}]})
+    assert db.series_detail_get('302218') is None
 
 
 def _setup_series_fixture(tmp_path, monkeypatch, seasons, meta_extra=None):

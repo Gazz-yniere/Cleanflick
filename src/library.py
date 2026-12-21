@@ -235,8 +235,13 @@ def _normalized_series_episodes(result):
     return episodes
 
 
-def tvdb_series_episodes(series_id, series_path=None, season_types=None):
-    """Liste complète des épisodes TVDB (toutes saisons), mise en cache 24h."""
+def tvdb_series_episodes(series_id, series_path=None, season_types=None, force=False):
+    """Liste complète des épisodes TVDB (toutes saisons), mise en cache en base.
+
+    Le cache n'expire jamais de lui-même : c'est le worker de `cache.py`
+    (si `cache_refresh_days > 0`) qui re-récupère les listes périmées avec
+    `force=True`. Sans cela, une série encore en diffusion garderait sa liste
+    d'épisodes telle qu'au premier passage."""
     cached = db.series_episodes_get(series_id)
     stale = None
     meta_record = db.series_meta_get(str(series_id)) or {}
@@ -293,7 +298,8 @@ def tvdb_series_episodes(series_id, series_path=None, season_types=None):
             stale = cached['episodes']
     except Exception:
         pass
-    if (cached and cached.get('episodes') and cached.get('order', 'default') == order
+    if (not force and cached and cached.get('episodes')
+            and cached.get('order', 'default') == order
             and len(cached['episodes']) < 500 and not (auto_order and local_files)):
         # Cache obsolète sans airdate (précédent au split manquant/à venir) : on
         # re-récupère pour que la date de diffusion soit disponible.
@@ -607,6 +613,13 @@ def ensure_library_series_episodes():
             if entry.is_dir(follow_symlinks=False):
                 m = re.search(r'\[tvdbid-([0-9]+)\]', entry.name, re.I)
                 if m:
-                    tvdb_series_episodes(m.group(1), entry.path)
+                    sid = m.group(1)
+                    # Déjà en cache : on ne re-quête pas au redémarrage. Les
+                    # mises à jour reviennent au worker hebdo (force=True) ; le
+                    # pré-remplissage ne comble que les caches manquants.
+                    cached = db.series_episodes_get(sid)
+                    if cached and cached.get('episodes'):
+                        continue
+                    tvdb_series_episodes(sid, entry.path)
     except Exception as e:
         logger.warning(f"Library series episodes prefill error: {e}")
